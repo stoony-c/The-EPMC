@@ -2352,7 +2352,7 @@ diff -ruN a/pubspec.yaml b/pubspec.yaml
 diff -ruN a/test/epmc_brick_wall_test.dart b/test/epmc_brick_wall_test.dart
 --- /dev/null
 +++ b/test/epmc_brick_wall_test.dart
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,46 @@
 +import 'package:flutter/material.dart';
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:hiddify/epmc/brick_wall.dart';
@@ -2380,6 +2380,9 @@ diff -ruN a/test/epmc_brick_wall_test.dart b/test/epmc_brick_wall_test.dart
 +      expect(controller.value, closeTo(.5, .001));
 +      expect(tester.takeException(), isNull);
 +      await tester.pump(const Duration(milliseconds: 500));
++      expect(controller.value, 1);
++      // The simulation reports its terminal status on the next tick.
++      await tester.pump(const Duration(milliseconds: 1));
 +      expect(controller.status, AnimationStatus.completed);
 +      controller.reverse();
 +      await tester.pump();
@@ -2387,6 +2390,9 @@ diff -ruN a/test/epmc_brick_wall_test.dart b/test/epmc_brick_wall_test.dart
 +      expect(controller.value, closeTo(.5, .001));
 +      expect(tester.takeException(), isNull);
 +      await tester.pump(const Duration(milliseconds: 500));
++      expect(controller.value, 0);
++      // The simulation reports its terminal status on the next tick.
++      await tester.pump(const Duration(milliseconds: 1));
 +      expect(controller.status, AnimationStatus.dismissed);
 +      await tester.pumpWidget(const SizedBox.shrink());
 +      controller.dispose();
