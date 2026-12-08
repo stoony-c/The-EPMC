@@ -732,7 +732,7 @@ diff -ruN a/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt b/an
  
      val logList = LinkedList<String>()
      var logCallback: ((Boolean) -> Unit)? = null
-@@ -53,11 +58,105 @@
+@@ -53,11 +58,110 @@
          // versions, with transparent bars the Flutter UI draws behind. After super, which
          // tints the status bar for its own fullscreen look.
          enableEdgeToEdge()
@@ -761,7 +761,7 @@ diff -ruN a/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt b/an
 +            setPadding((6 * density).toInt(), 0, (6 * density).toInt(), 0)
 +            background = android.graphics.drawable.GradientDrawable().apply {
 +                cornerRadius = 16 * density
-+                setColor(android.graphics.Color.rgb(29, 41, 38))
++                setColor(android.graphics.Color.BLACK)
 +            }
 +        }
 +        val menu = android.widget.PopupWindow(
@@ -777,6 +777,11 @@ diff -ruN a/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt b/an
 +                text = label
 +                isAllCaps = false
 +                setTextColor(android.graphics.Color.WHITE)
++                setBackgroundColor(android.graphics.Color.TRANSPARENT)
++                setTypeface(typeface, android.graphics.Typeface.BOLD)
++                minimumHeight = (44 * density).toInt()
++                setPadding((12 * density).toInt(), 0, (12 * density).toInt(), 0)
++                gravity = android.view.Gravity.CENTER
 +                setOnClickListener { menu.dismiss(); action() }
 +            }
 +            row.addView(button, android.widget.LinearLayout.LayoutParams(-2, -2))
@@ -1162,7 +1167,7 @@ diff -ruN a/lib/epmc/brick_wall.dart b/lib/epmc/brick_wall.dart
 diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 --- /dev/null
 +++ b/lib/epmc/epmc_lite.dart
-@@ -0,0 +1,1778 @@
+@@ -0,0 +1,1830 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:io';
@@ -1253,7 +1258,7 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +  late final AppLifecycleListener _lifecycle;
 +  bool? _breaking;
 +  bool _busy = false;
-+  bool _siteTesting = false;
++  final _siteTesting = <String>{};
 +  Map<String, SiteProbe> _siteResults = {};
 +  static const _speedUrlKey = 'epmc.manual_speed_test_url';
 +  ({int delayMs, double? mbps})? _manualSpeedResult;
@@ -1721,34 +1726,60 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +    _toast(result.isEmpty ? '已恢复默认测速网址。' : '测速网址已保存。');
 +  }
 +
-+  Future<void> _checkSiteLatency(int port) async {
-+    if (_siteTesting) return;
-+    setState(() {
-+      _siteTesting = true;
-+      _siteResults = {};
-+    });
-+    try {
-+      await Future.wait(
-+        epmcLatencySites.map((site) async {
-+          final result = await probeSite(Uri.parse(site.$2), port);
-+          if (mounted) {
-+            setState(() => _siteResults[site.$1] = result);
-+          }
-+        }),
-+      );
-+    } finally {
-+      if (mounted) setState(() => _siteTesting = false);
++  Future<void> _checkSiteLatency({(String, String)? only}) async {
++    final connected =
++        ref.read(connectionNotifierProvider).valueOrNull?.isConnected == true;
++    if (!connected) {
++      _toast('先连接 VPN，再测试站点延迟。');
++      return;
 +    }
++    if (!ref.read(ConfigOptions.enableMixedPort)) {
++      _toast('当前配置未启用本地代理，无法测当前线路。');
++      return;
++    }
++    final port = ref.read(ConfigOptions.mixedPort);
++    final auth = ref.read(ConfigOptions.localProxyAuth);
++    final password = auth ? ref.read(ConfigOptions.lanSharingPassword) : '';
++    final sites = (only == null ? epmcLatencySites : [only])
++        .where((site) => !_siteTesting.contains(site.$1))
++        .toList();
++    if (sites.isEmpty) return;
++    setState(() {
++      for (final site in sites) {
++        _siteTesting.add(site.$1);
++        _siteResults.remove(site.$1);
++      }
++    });
++    await Future.wait(
++      sites.map((site) async {
++        final result = await probeSite(
++          Uri.parse(site.$2),
++          port,
++          proxyPassword: password,
++        );
++        if (!mounted) return;
++        setState(() {
++          _siteResults[site.$1] = result;
++          _siteTesting.remove(site.$1);
++        });
++      }),
++    );
 +  }
 +
-+  String _siteLabel(SiteProbe? result) => switch (result?.status) {
-+    SiteProbeState.responded => '${result!.milliseconds} ms',
-+    SiteProbeState.limited =>
-+      '${result!.milliseconds} ms · HTTP ${result.httpCode}',
-+    SiteProbeState.timedOut => '超时',
-+    SiteProbeState.unreachable => '不可达',
-+    null => _siteTesting ? '检测中…' : '未检测',
-+  };
++  String _siteLabel(String name) {
++    final result = _siteResults[name];
++    return switch (result?.status) {
++      SiteProbeState.responded => '${result!.milliseconds} ms',
++      SiteProbeState.limited =>
++        '${result!.milliseconds} ms · HTTP ${result.httpCode}',
++      SiteProbeState.timedOut => '超时',
++      SiteProbeState.proxyUnavailable => '本地代理未开启',
++      SiteProbeState.proxyAuthentication => '本地代理认证失败',
++      SiteProbeState.tlsFailure => 'TLS 连接失败',
++      SiteProbeState.unreachable => '站点未响应',
++      null => _siteTesting.contains(name) ? '测速中…' : '点按测速',
++    };
++  }
 +
 +  String _profileName(ProfileEntity p) => p.userOverride?.name ?? p.name;
 +
@@ -2020,12 +2051,27 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +      crossAxisAlignment: CrossAxisAlignment.start,
 +      children: [
 +        const Divider(height: 14),
-+        Text('站点延迟', style: Theme.of(context).textTheme.titleSmall),
++        Row(
++          children: [
++            Expanded(
++              child: Text(
++                '站点延迟',
++                style: Theme.of(context).textTheme.titleSmall,
++              ),
++            ),
++            TextButton(
++              onPressed: _siteTesting.length >= epmcLatencySites.length
++                  ? null
++                  : () => _checkSiteLatency(),
++              child: const Text('全部测速'),
++            ),
++          ],
++        ),
 +        const SizedBox(height: 4),
 +        Text(
 +          !connected && _siteResults.isNotEmpty
 +              ? '显示上次结果，连接后可重新测速。'
-+              : '点测速检测当前线路到各站点的响应时间。',
++              : '点任意站点单独测速，或点「全部测速」。',
 +          style: Theme.of(context).textTheme.bodySmall,
 +        ),
 +        const SizedBox(height: 8),
@@ -2042,37 +2088,47 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +              runSpacing: 8,
 +              children: [
 +                for (final site in epmcLatencySites)
-+                  Container(
++                  SizedBox(
 +                    width: width,
-+                    padding: const EdgeInsets.symmetric(
-+                      horizontal: 10,
-+                      vertical: 7,
-+                    ),
-+                    decoration: BoxDecoration(
++                    child: Material(
 +                      color: _background,
 +                      borderRadius: BorderRadius.circular(10),
-+                    ),
-+                    child: Column(
-+                      crossAxisAlignment: CrossAxisAlignment.start,
-+                      children: [
-+                        Row(
-+                          children: [
-+                            Expanded(
-+                              child: Text(
-+                                site.$1,
-+                                style: Theme.of(context).textTheme.labelLarge,
-+                                overflow: TextOverflow.ellipsis,
++                      clipBehavior: Clip.antiAlias,
++                      child: InkWell(
++                        onTap: _siteTesting.contains(site.$1)
++                            ? null
++                            : () => _checkSiteLatency(only: site),
++                        child: Padding(
++                          padding: const EdgeInsets.symmetric(
++                            horizontal: 10,
++                            vertical: 9,
++                          ),
++                          child: Column(
++                            crossAxisAlignment: CrossAxisAlignment.start,
++                            children: [
++                              Row(
++                                children: [
++                                  Expanded(
++                                    child: Text(
++                                      site.$1,
++                                      style: Theme.of(
++                                        context,
++                                      ).textTheme.labelLarge,
++                                      overflow: TextOverflow.ellipsis,
++                                    ),
++                                  ),
++                                  _siteLights(_siteResults[site.$1]),
++                                ],
 +                              ),
-+                            ),
-+                            _siteLights(_siteResults[site.$1]),
-+                          ],
++                              const SizedBox(height: 2),
++                              Text(
++                                _siteLabel(site.$1),
++                                style: Theme.of(context).textTheme.bodySmall,
++                              ),
++                            ],
++                          ),
 +                        ),
-+                        const SizedBox(height: 2),
-+                        Text(
-+                          _siteLabel(_siteResults[site.$1]),
-+                          style: Theme.of(context).textTheme.bodySmall,
-+                        ),
-+                      ],
++                      ),
 +                    ),
 +                  ),
 +              ],
@@ -2087,10 +2143,10 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +    final connected =
 +        ref.read(connectionNotifierProvider).valueOrNull?.isConnected == true;
 +    if (connected && ref.read(ConfigOptions.enableMixedPort)) {
-+      unawaited(_checkSiteLatency(ref.read(ConfigOptions.mixedPort)));
++      unawaited(_checkSiteLatency());
 +    }
 +    if (proxy == null || proxy.isGroup) {
-+      if (connected && _siteTesting) {
++      if (connected && _siteTesting.isNotEmpty) {
 +        _toast('正在检测站点；如需节点测速，请先选择具体节点。');
 +        return;
 +      }
@@ -2907,7 +2963,8 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +                        x.name.toLowerCase().contains(_search) ||
 +                        x.id.toLowerCase().contains(_search);
 +                    return matchesSearch &&
-+                        (_region == null || regionForPackage(x.id) == _region);
++                        (_region == null ||
++                            regionForApp(x.id, x.name) == _region);
 +                  }).toList();
 +                  if (show.isEmpty) {
 +                    return const Center(child: Text('没有符合条件的应用'));
@@ -3663,7 +3720,7 @@ diff -ruN a/lib/epmc/screen_shatter.dart b/lib/epmc/screen_shatter.dart
 diff -ruN a/lib/epmc/app_regions.dart b/lib/epmc/app_regions.dart
 --- /dev/null
 +++ b/lib/epmc/app_regions.dart
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,137 @@
 +enum AppRegion { mainland, international, unknown }
 +
 +/// Match package IDs, not display names or Android language settings.
@@ -3788,10 +3845,23 @@ diff -ruN a/lib/epmc/app_regions.dart b/lib/epmc/app_regions.dart
 +  }
 +  return AppRegion.unknown;
 +}
++
++final _han = RegExp(
++  r'[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u{20000}-\u{2FA1F}\u{30000}-\u{323AF}]',
++  unicode: true,
++);
++
++AppRegion regionForApp(String packageId, String label) {
++  final known = regionForPackage(packageId);
++  if (known == AppRegion.unknown && _han.hasMatch(label)) {
++    return AppRegion.mainland;
++  }
++  return known;
++}
 diff -ruN a/test/epmc_app_region_checks.dart b/test/epmc_app_region_checks.dart
 --- /dev/null
 +++ b/test/epmc_app_region_checks.dart
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,35 @@
 +import '../lib/epmc/app_regions.dart';
 +
 +void main() {
@@ -3809,6 +3879,21 @@ diff -ruN a/test/epmc_app_region_checks.dart b/test/epmc_app_region_checks.dart
 +  ]) {
 +    if (regionForPackage(id) != expected)
 +      throw StateError('Unexpected region for $id');
++  }
++  for (final (id, label, expected) in [
++    ('com.one.woodenletter', '一个木函', AppRegion.mainland),
++    (
++      'com.timanetworks.android.faw.vw.aftermarket.release',
++      '一汽大众',
++      AppRegion.mainland,
++    ),
++    ('com.android.providers.downloads.ui', '下载管理', AppRegion.mainland),
++    ('unknown.app', 'Rare 𠮷', AppRegion.mainland),
++    ('com.teslamotors.tesla', 'Tesla', AppRegion.unknown),
++    ('com.google.android.youtube', 'YouTube 艺术家', AppRegion.international),
++  ]) {
++    if (regionForApp(id, label) != expected)
++      throw StateError('Wrong app label fallback: ' + id);
 +  }
 +  print('The EPMC package filter checks passed.');
 +}
@@ -3956,7 +4041,7 @@ diff -ruN a/test/epmc_speed_endpoint_checks.dart b/test/epmc_speed_endpoint_chec
 diff -ruN a/lib/epmc/site_latency.dart b/lib/epmc/site_latency.dart
 --- /dev/null
 +++ b/lib/epmc/site_latency.dart
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,132 @@
 +import 'dart:async';
 +import 'dart:io';
 +
@@ -3975,31 +4060,95 @@ diff -ruN a/lib/epmc/site_latency.dart b/lib/epmc/site_latency.dart
 +  return milliseconds <= 350 ? 2 : 1;
 +}
 +
-+enum SiteProbeState { responded, limited, timedOut, unreachable }
++enum SiteProbeState {
++  responded,
++  limited,
++  timedOut,
++  proxyUnavailable,
++  proxyAuthentication,
++  tlsFailure,
++  unreachable,
++}
 +
 +typedef SiteProbe = ({SiteProbeState status, int? milliseconds, int? httpCode});
 +
 +SiteProbeState siteStatusForHttp(int code) =>
 +    code >= 400 ? SiteProbeState.limited : SiteProbeState.responded;
 +
-+/// One HTTPS HEAD request per site via the running local proxy. Does not
-+/// follow redirects, download page bodies, or attach any user credentials.
-+Future<SiteProbe> probeSite(Uri uri, int mixedPort) async {
-+  if (mixedPort < 1 || mixedPort > 65535) {
-+    return (
-+      status: SiteProbeState.unreachable,
-+      milliseconds: null,
-+      httpCode: null,
-+    );
++const _loopback = '127.0.0.1';
++
++SiteProbe _noResponse(SiteProbeState status) =>
++    (status: status, milliseconds: null, httpCode: null);
++
++/// The App itself is excluded from Android VpnService, so never silently
++/// switch to a direct request if the local mixed-proxy listener is unavailable.
++Future<SiteProbe> probeSite(
++  Uri uri,
++  int mixedPort, {
++  String proxyPassword = '',
++}) async {
++  if (mixedPort < 1 ||
++      mixedPort > 65535 ||
++      uri.scheme != 'https' ||
++      uri.host.isEmpty ||
++      uri.userInfo.isNotEmpty) {
++    return _noResponse(SiteProbeState.proxyUnavailable);
 +  }
-+  const deadline = Duration(seconds: 6);
++  const deadline = Duration(seconds: 7);
 +  final client = HttpClient()
-+    ..findProxy = ((_) => 'PROXY 127.0.0.1:$mixedPort');
++    ..findProxy = ((_) => 'PROXY $_loopback:$mixedPort');
++  if (proxyPassword.isNotEmpty) {
++    client.addProxyCredentials(
++      _loopback,
++      mixedPort,
++      '',
++      HttpClientBasicCredentials('hiddify', proxyPassword),
++    );
++    client.authenticateProxy = (host, port, scheme, realm) async {
++      if (host != _loopback ||
++          port != mixedPort ||
++          scheme.toLowerCase() != 'basic') {
++        return false;
++      }
++      client.addProxyCredentials(
++        host,
++        port,
++        realm ?? '',
++        HttpClientBasicCredentials('hiddify', proxyPassword),
++      );
++      return true;
++    };
++  }
 +  Future<SiteProbe> request() async {
++    // Check only the loopback listener; this does not reach the target website.
++    try {
++      final socket = await Socket.connect(
++        _loopback,
++        mixedPort,
++        timeout: const Duration(milliseconds: 600),
++      );
++      socket.destroy();
++    } on SocketException {
++      return _noResponse(SiteProbeState.proxyUnavailable);
++    } on TimeoutException {
++      return _noResponse(SiteProbeState.proxyUnavailable);
++    }
 +    final watch = Stopwatch()..start();
-+    final req = await client.headUrl(uri);
++    var req = await client.headUrl(uri);
 +    req.followRedirects = false;
-+    final response = await req.close();
++    req.headers.set(HttpHeaders.userAgentHeader, 'The-EPMC-Android');
++    var response = await req.close();
++    if (response.statusCode == 405 || response.statusCode == 501) {
++      req = await client.getUrl(uri);
++      req.followRedirects = false;
++      req.headers.set(HttpHeaders.userAgentHeader, 'The-EPMC-Android');
++      req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-0');
++      watch.reset();
++      response = await req.close();
++    }
++    if (response.statusCode == 407) {
++      return _noResponse(SiteProbeState.proxyAuthentication);
++    }
 +    return (
 +      status: siteStatusForHttp(response.statusCode),
 +      milliseconds: watch.elapsedMilliseconds,
@@ -4010,17 +4159,17 @@ diff -ruN a/lib/epmc/site_latency.dart b/lib/epmc/site_latency.dart
 +  try {
 +    return await request().timeout(deadline);
 +  } on TimeoutException {
-+    return (
-+      status: SiteProbeState.timedOut,
-+      milliseconds: null,
-+      httpCode: null,
++    return _noResponse(SiteProbeState.timedOut);
++  } on HandshakeException {
++    return _noResponse(SiteProbeState.tlsFailure);
++  } on HttpException catch (e) {
++    return _noResponse(
++      RegExp(r'\b407\b').hasMatch(e.message)
++          ? SiteProbeState.proxyAuthentication
++          : SiteProbeState.unreachable,
 +    );
 +  } catch (_) {
-+    return (
-+      status: SiteProbeState.unreachable,
-+      milliseconds: null,
-+      httpCode: null,
-+    );
++    return _noResponse(SiteProbeState.unreachable);
 +  } finally {
 +    client.close(force: true);
 +  }
@@ -4055,7 +4204,7 @@ diff -ruN a/test/epmc_site_latency_checks.dart b/test/epmc_site_latency_checks.d
 +    throw StateError('Wrong status or endpoint');
 +  }
 +  final invalid = await probeSite(Uri.parse(epmcLatencySites.first.$2), 0);
-+  if (invalid.status != SiteProbeState.unreachable ||
++  if (invalid.status != SiteProbeState.proxyUnavailable ||
 +      invalid.milliseconds != null) {
 +    throw StateError('Must not try a direct request without a proxy');
 +  }
