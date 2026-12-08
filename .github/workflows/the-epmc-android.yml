@@ -23,7 +23,7 @@ jobs:
       - name: Apply published source changes
         run: |
           set -euo pipefail
-          printf '%s  %s\n' f0331579674a40c654d5c3512be06ef8e5ec332d3903a52d50357ff22f6e662b fork-source/.github/workflows/The-EPMC-Android.patch | sha256sum -c -
+          printf '%s  %s\n' e5ccbe3ddf109fdc2de585c4b08dbb4af9f170539ac208a99aab60a2c43af458 fork-source/.github/workflows/The-EPMC-Android.patch | sha256sum -c -
           cd source
           git apply --check ../fork-source/.github/workflows/The-EPMC-Android.patch
           git apply ../fork-source/.github/workflows/The-EPMC-Android.patch
@@ -46,7 +46,7 @@ jobs:
       - name: Build Android test APK
         working-directory: source
         run: |
-          flutter build apk --release -t lib/main_prod.dart --build-name 2.0.0 \
+          flutter build apk --release -t lib/main_prod.dart --build-name 2.0.1 \
             --build-number "$((1000 + GITHUB_RUN_NUMBER))" \
             --dart-define="VPS_RELEASE_REPOSITORY=$GITHUB_REPOSITORY"
           mkdir -p ../out

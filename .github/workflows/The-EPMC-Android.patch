@@ -309,10 +309,10 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddif
 +        return dx * dx + dy * dy > (float) slop * slop;
 +    }
 +}
-diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java
---- upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java	1969-12-31 16:00:00.000000000 -0800
-+++ hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java	2026-12-07 21:06:12.852741999 -0800
-@@ -0,0 +1,258 @@
+diff -ruN a/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java b/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java
+--- /dev/null
++++ b/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java
+@@ -0,0 +1,268 @@
 +package com.hiddify.hiddify;
 +
 +import android.app.Activity;
@@ -443,10 +443,16 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddif
 +        else open();
 +    }
 +    private void fail(String msg){failed=true;pageGeneration++;error.setText(msg);error.setVisibility(View.VISIBLE);progress.setVisibility(View.GONE);}
-+    private void open(){if(endpoint==null){configureEndpoint();return;}attempted=false;failed=false;error.setVisibility(View.GONE);web.loadUrl(endpoint.home);}
++    private void open(){if(endpoint==null){configureEndpoint();return;}
++        if(!endpoint.secure){
++            try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(endpoint.home)));finish();}
++            catch(android.content.ActivityNotFoundException e){fail("找不到可打开普通 HTTP 地址的浏览器。");}
++            return;
++        }
++        attempted=false;failed=false;error.setVisibility(View.GONE);web.loadUrl(endpoint.home);}
 +    private String script(String filler){
 +        return "(()=>{if(window!==window.top||location.origin!=="+JSONObject.quote(endpoint.origin)+
-+          "||!"+JSONObject.quote(endpoint.loginPaths())+".split('|').includes(location.pathname))return 'blocked';const fill="+filler+";"+PICK_FORM+"})()";
++          "||!"+new org.json.JSONArray(java.util.Arrays.asList(endpoint.loginPaths())).toString()+".includes(location.pathname))return 'blocked';const fill="+filler+";"+PICK_FORM+"})()";
 +    }
 +    private void pollLogin(int generation,int remaining){
 +        if(failed||attempted||generation!=pageGeneration||remaining<=0||web.getUrl()==null||!loginPage(Uri.parse(web.getUrl())))return;
@@ -454,7 +460,7 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddif
 +            if(failed||attempted||generation!=pageGeneration||isFinishing())return;
 +            if(!"\"ready\"".equals(value)){handler.postDelayed(()->pollLogin(generation,remaining-1),350);return;}
 +            String[] auth=loadLogin();
-+            if(auth==null){if(!dialogShown){dialogShown=true;configure(false);}return;}
++            if(auth==null)return;
 +            attempted=true;
 +            String filler="(u,p,b,f)=>{if(u.value||p.value)return 'already-filled';const put=(e,v)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,v);e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));};put(u,"+
 +                JSONObject.quote(auth[0])+");put(p,"+JSONObject.quote(auth[1])+");"+
@@ -466,14 +472,14 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddif
 +        PopupMenu menu=new PopupMenu(this,anchor);
 +        menu.getMenu().add(0,4,1,"切换到 VPN");
 +        menu.getMenu().add(0,5,3,"设置面板地址");
-+        menu.getMenu().add(0,1,4,"打开客户端列表");
++        menu.getMenu().add(0,1,4,"打开已绑定地址");
 +        menu.getMenu().add(0,2,5,"设置自动登录");
 +        menu.getMenu().add(0,3,6,"清除面板登录信息");
 +        menu.setOnMenuItemClickListener(item->{switch(item.getItemId()){
 +            case 4:openMain();break;
 +            case 5:configureEndpoint();break;
 +            case 1:open();break;
-+            case 2:if(endpoint==null)configureEndpoint();else configure(true);break;
++            case 2:if(endpoint==null||!endpoint.secure)configureEndpoint();else configure(true);break;
 +            case 3:new AlertDialog.Builder(this).setTitle("清除本机面板登录信息？")
 +                .setMessage("只清除此应用中的面板密码和网页会话，不修改服务器账号或代理配置。")
 +                .setPositiveButton("清除",(d,v)->{
@@ -497,10 +503,10 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddif
 +        f.addView(EpmcViews.cardHeading(this,"绑定 3X 管理后台",()->{
 +            if(bindingDialog!=null)bindingDialog.dismiss();
 +        }));
-+        TextView help=EpmcViews.label(this,"地址和登录资料只保存在这台手机。后台必须使用可信的 HTTPS 证书。",13,0xFF57677E);
++        TextView help=EpmcViews.label(this,"直接粘贴后台地址，不限制端口和路径。登录资料可留空；普通 HTTP 地址由系统浏览器打开，不保存密码。",13,0xFF57677E);
 +        help.setPadding(0,dp(4),0,dp(14));f.addView(help);
 +        EditText address=new EditText(this); address.setSingleLine();address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
-+        address.setHint("https://你的地址/…/panel/clients");if(endpoint!=null)address.setText(endpoint.home);f.addView(address);
++        address.setHint("后台地址（域名或 IP，可带端口及路径）");if(endpoint!=null)address.setText(endpoint.home);f.addView(address);
 +        EditText user=new EditText(this);user.setSingleLine();user.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);user.setHint("3X 用户名");f.addView(user);
 +        EditText pass=new EditText(this);pass.setSingleLine();pass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);pass.setHint("3X 密码");f.addView(pass);
 +        AlertDialog d=new AlertDialog.Builder(this).setView(f).setPositiveButton("保存并打开",null).create();
@@ -509,11 +515,15 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddif
 +        d.setOnShowListener(v->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(btn->{
 +            PanelEndpoint next=PanelEndpoint.parse(address.getText().toString());
 +            String name=user.getText().toString().trim(),pwd=pass.getText().toString();
-+            if(next==null){address.setError("请输入有效的 HTTPS 地址，且以 /panel/clients 结尾");return;}
-+            if(name.isEmpty()){user.setError("请输入 3X 用户名");return;}
-+            if(pwd.isEmpty()){pass.setError("请输入 3X 密码");return;}
++            if(next==null){address.setError("请输入有效的后台地址（域名或 IP，可带端口和路径）");return;}
++            if(next.secure&&name.isEmpty()!=pwd.isEmpty()){
++                if(name.isEmpty())user.setError("请同时填写用户名，或两项都留空");
++                else pass.setError("请同时填写密码，或两项都留空");
++                return;
++            }
 +            PanelEndpoint old=endpoint;endpoint=next;
-+            if(!saveLogin(name,pwd)){endpoint=old;pass.setError("设备密钥存储不可用");return;}
++            if(next.secure&&!name.isEmpty()&&!saveLogin(name,pwd)){endpoint=old;pass.setError("设备密钥存储不可用");return;}
++            if(!next.secure||name.isEmpty()){if(old==null||!old.home.equals(next.home)||!next.secure)clearLogin();}
 +            settings().edit().putString("endpoint",next.home).apply();
 +            pass.setText("");pageGeneration++;web.stopLoading();dialogShown=true;
 +            if(old==null||!next.home.equals(old.home)){
@@ -571,65 +581,85 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddif
 +    @Override protected void onPause(){super.onPause();CookieManager.getInstance().flush();}
 +    @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);if(web!=null){web.stopLoading();web.destroy();}super.onDestroy();}
 +}
-diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelEndpoint.java hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelEndpoint.java
---- upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelEndpoint.java	1969-12-31 16:00:00.000000000 -0800
-+++ hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelEndpoint.java	2026-12-07 20:39:40.856908073 -0800
-@@ -0,0 +1,57 @@
+diff -ruN a/android/app/src/main/java/com/hiddify/hiddify/PanelEndpoint.java b/android/app/src/main/java/com/hiddify/hiddify/PanelEndpoint.java
+--- /dev/null
++++ b/android/app/src/main/java/com/hiddify/hiddify/PanelEndpoint.java
+@@ -0,0 +1,77 @@
 +package com.hiddify.hiddify;
 +
 +import java.net.URI;
++import java.util.LinkedHashSet;
 +import java.util.Locale;
++import java.util.Set;
 +
 +final class PanelEndpoint {
-+    final String origin, root, home;
++    final String origin, home;
++    final boolean secure;
++    private final Set<String> paths;
 +
-+    private PanelEndpoint(String origin, String root) {
-+        this.origin=origin; this.root=root; this.home=origin+root+"/panel/clients";
++    private PanelEndpoint(URI u) {
++        origin = origin(u);
++        secure = "https".equalsIgnoreCase(u.getScheme());
++        String selected = u.getRawPath().isEmpty() ? "/" : u.getRawPath();
++        home = origin + (u.getRawPath().isEmpty() ? "/" : u.getRawPath())
++            + (u.getRawQuery() == null ? "" : "?" + u.getRawQuery())
++            + (u.getRawFragment() == null ? "" : "#" + u.getRawFragment());
++        paths = new LinkedHashSet<>();
++        addPath(selected);
++        int i = selected.indexOf("/panel/");
++        String prefix = i >= 0 ? selected.substring(0,i) : selected.replaceFirst("/+$","");
++        if(prefix.endsWith("/panel"))prefix=prefix.substring(0,prefix.length()-6);
++        if(prefix.endsWith("/login"))prefix=prefix.substring(0,prefix.length()-6);
++        addPath(prefix);addPath(prefix+"/login");addPath(prefix+"/panel");
++        addPath(prefix+"/panel/login");addPath(prefix+"/panel/clients");addPath("/login");
 +    }
 +
-+    private static URI secureUri(String raw) {
++    private void addPath(String path){
++        String p=path.replaceFirst("/+$","");
++        paths.add(p.isEmpty()?"/":p);
++        paths.add(p+"/");
++    }
++
++    private static URI webUri(String raw) {
 +        try {
 +            URI uri=new URI(raw);
-+            if(!"https".equalsIgnoreCase(uri.getScheme())||uri.getHost()==null||uri.getUserInfo()!=null||
-+                uri.getPort()==0||uri.getPort()>65535||uri.getRawAuthority().endsWith(":"))return null;
-+            return uri;
++            String s=uri.getScheme();
++            if(!"https".equalsIgnoreCase(s)&&!"http".equalsIgnoreCase(s))return null;
++            if(uri.getHost()==null||uri.getUserInfo()!=null||uri.getPort()==0||uri.getPort()>65535||
++                uri.getRawAuthority().endsWith(":"))return null;
++            return new URI(uri.toASCIIString());
 +        }catch(Exception e){return null;}
 +    }
 +
 +    private static String origin(URI u) {
 +        int p=u.getPort();
-+        return "https://"+u.getHost().toLowerCase(Locale.ROOT)+(p<0||p==443?"":":"+p);
++        String s=u.getScheme().toLowerCase(Locale.ROOT);
++        int port="https".equals(s)?443:80;
++        return s+"://"+u.getHost().toLowerCase(Locale.ROOT)+(p<0||p==port?"":":"+p);
 +    }
 +
 +    static PanelEndpoint parse(String input) {
 +        if(input==null)return null;
-+        URI u=secureUri(input.trim());
-+        if(u==null||u.getRawQuery()!=null||u.getRawFragment()!=null)return null;
-+        String path=u.getRawPath();
-+        if(path.endsWith("/"))path=path.substring(0,path.length()-1);
-+        if(!path.matches("(?:/[A-Za-z0-9_-]+)*/panel/clients"))return null;
-+        return new PanelEndpoint(origin(u),path.substring(0,path.length()-"/panel/clients".length()));
++        String raw=input.trim();
++        if(raw.isEmpty()||raw.startsWith("//"))return null;
++        if(!raw.contains("://"))raw="https://"+raw;
++        URI u=webUri(raw);
++        return u==null?null:new PanelEndpoint(u);
 +    }
 +
 +    boolean allows(String raw) {
-+        URI u=secureUri(raw);
-+        if(u==null||!origin.equals(origin(u)))return false;
-+        String rawPath=u.getRawPath(), path=u.getPath();
-+        if(rawPath==null||rawPath.toLowerCase(Locale.ROOT).matches(".*%(2e|2f|5c|25).*")||path.contains("\\"))return false;
-+        for(String step:path.split("/"))if(step.equals(".")||step.equals(".."))return false;
-+        return root.isEmpty()||path.equals(root)||path.startsWith(root+"/");
++        URI u=webUri(raw);
++        return secure&&u!=null&&origin.equals(origin(u));
 +    }
 +
-+    String loginPaths() {
-+        return (root.isEmpty()?"/":root+"|"+root+"/")+"|"+root+"/login|"+root+"/login/|"+
-+            root+"/panel|"+root+"/panel/|"+root+"/panel/login|"+root+"/panel/login/|"+root+"/panel/clients|"+root+"/panel/clients/";
-+    }
++    String[] loginPaths() {return paths.toArray(new String[0]);}
 +
 +    boolean isLogin(String raw) {
 +        if(!allows(raw))return false;
-+        URI u=secureUri(raw);
-+        for(String path:loginPaths().split("\\|"))if(path.equals(u.getRawPath()))return true;
-+        return false;
++        URI u=webUri(raw);
++        if(u.getRawPath().matches("(?i).*(%2e|%2f|%5c|%25).*"))return false;
++        for(String step:u.getPath().split("/"))if(".".equals(step)||"..".equals(step))return false;
++        return paths.contains(u.getRawPath().isEmpty()?"/":u.getRawPath());
 +    }
 +}
 diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/WelcomeActivity.java hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/WelcomeActivity.java
@@ -776,29 +806,35 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/vps-tests/FloatingPositionTest.java 
 +        System.out.println("Floating settings: placement, rotation, bounds and drag threshold passed");
 +    }
 +}
-diff -ruN upstream-clean/hiddify-app-5.9.15/vps-tests/PanelEndpointTest.java hiddify-app-5.9.15/vps-tests/PanelEndpointTest.java
---- upstream-clean/hiddify-app-5.9.15/vps-tests/PanelEndpointTest.java	1969-12-31 16:00:00.000000000 -0800
-+++ hiddify-app-5.9.15/vps-tests/PanelEndpointTest.java	2026-12-07 20:40:09.143073907 -0800
-@@ -0,0 +1,22 @@
+diff -ruN a/vps-tests/PanelEndpointTest.java b/vps-tests/PanelEndpointTest.java
+--- /dev/null
++++ b/vps-tests/PanelEndpointTest.java
+@@ -0,0 +1,28 @@
 +package com.hiddify.hiddify;
-+public final class PanelEndpointTest {
++
++final class PanelEndpointTest {
 +    private static void check(boolean pass) { if(!pass)throw new AssertionError(); }
 +    public static void main(String[] args) {
 +        PanelEndpoint e=PanelEndpoint.parse("https://pAnel.example:38443/demo/panel/clients/");
-+        check(e!=null&&e.home.equals("https://panel.example:38443/demo/panel/clients"));
++        check(e!=null&&e.home.equals("https://panel.example:38443/demo/panel/clients/"));
 +        check(e.allows("https://panel.example:38443/demo/panel/clients?q=1"));
 +        check(e.isLogin("https://panel.example:38443/demo/login/"));
++        check(e.allows("https://panel.example:38443/another-route"));
++        check(!e.isLogin("https://panel.example:38443/another-route"));
++        check(!e.isLogin("https://panel.example:38443/demo/%252e/else"));
 +        check(!e.allows("http://panel.example:38443/demo/"));
 +        check(!e.allows("https://panel.example/demo/"));
-+        check(!e.allows("https://panel.example:38443/demox/"));
-+        check(!e.allows("https://panel.example:38443/demo/../else"));
-+        check(!e.allows("https://panel.example:38443/demo/%2E%2E/else"));
-+        check(!e.allows("https://panel.example:38443/demo/%252e/else"));
-+        check(!e.isLogin("https://panel.example:38443/demo/panel/settings"));
-+        check(PanelEndpoint.parse("https://alice@panel.example/demo/panel/clients")==null);
-+        check(PanelEndpoint.parse("https://panel.example/demo/panel/clients?a=1")==null);
-+        check(PanelEndpoint.parse("https://panel.example/%2e%2e/panel/clients")==null);
-+        check(PanelEndpoint.parse("https://[::1]:443/panel/clients").home.equals("https://[::1]/panel/clients"));
-+        System.out.println("HTTPS endpoint validation and route isolation passed");
++        check(!e.allows("https://other.example:38443/demo/"));
++        check(PanelEndpoint.parse("https://alice@panel.example/demo")==null);
++        check(PanelEndpoint.parse("javascript:alert(1)")==null);
++        check(PanelEndpoint.parse("https://panel.example:0")==null);
++        check(PanelEndpoint.parse("https://[::1]:443/abc").home.equals("https://[::1]/abc"));
++        check(PanelEndpoint.parse("panel.example:8443").home.equals("https://panel.example:8443/"));
++        PanelEndpoint q=PanelEndpoint.parse("https://panel.example/path.v1/log%69n?q=x%20y#content");
++        check(q.home.equals("https://panel.example/path.v1/log%69n?q=x%20y#content"));
++        check(q.isLogin(q.home));
++        PanelEndpoint h=PanelEndpoint.parse("http://192.0.2.17:8080/any/");
++        check(h!=null&&!h.secure&&!h.isLogin(h.home)&&!h.allows(h.home));
++        System.out.println("Flexible address binding, origin isolation and HTTPS-only credential tests passed");
 +    }
 +}
