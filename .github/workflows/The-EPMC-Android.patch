@@ -2383,200 +2383,305 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/lib/epmc/release_check.dart hiddify-
 +    client.close(force: true);
 +  }
 +}
-diff -ruN upstream-clean/hiddify-app-5.9.15/lib/epmc/update_download.dart hiddify-app-5.9.15/lib/epmc/update_download.dart
+diff -ruN upstream-clean/hiddify-app-5.9.15/lib/epmc/site_latency.dart hiddify-app-5.9.15/lib/epmc/site_latency.dart
 --- /dev/null
-+++ hiddify-app-5.9.15/lib/epmc/update_download.dart
-@@ -0,0 +1,109 @@
++++ hiddify-app-5.9.15/lib/epmc/site_latency.dart
+@@ -0,0 +1,171 @@
 +import 'dart:async';
++import 'dart:convert';
 +import 'dart:io';
 +
-+import 'package:crypto/crypto.dart';
++const epmcLatencySites = <(String, String)>[
++  ('Google', 'https://www.google.com/'),
++  ('YouTube', 'https://www.youtube.com/'),
++  ('X', 'https://x.com/'),
++  ('Facebook', 'https://www.facebook.com/'),
++  ('GitHub', 'https://github.com/'),
++  ('ChatGPT', 'https://chatgpt.com/'),
++];
 +
-+import 'release_check.dart';
++int siteLatencyLights(int? milliseconds) {
++  if (milliseconds == null || milliseconds < 0) return 0;
++  if (milliseconds <= 150) return 3;
++  return milliseconds <= 350 ? 2 : 1;
++}
 +
-+const _maxApkSize = 150 * 1024 * 1024;
-+const _ioTimeout = Duration(seconds: 30);
++enum SiteProbeState {
++  responded,
++  timedOut,
++  coreUnavailable,
++  coreRejected,
++  noVpnRoute,
++  unreachable,
++}
 +
-+bool allowedEpmcAssetUri(Uri uri) =>
-+    uri.scheme == 'https' &&
-+    uri.userInfo.isEmpty &&
-+    uri.port == 443 &&
-+    const {
-+      'github.com',
-+      'release-assets.githubusercontent.com',
-+      'objects.githubusercontent.com',
-+    }.contains(uri.host);
++typedef SiteProbe = ({SiteProbeState status, int? milliseconds});
++SiteProbe noSiteResponse(SiteProbeState status) =>
++    (status: status, milliseconds: null);
 +
-+Future<File> downloadEpmcUpdate(
-+  EpmcRelease release,
-+  Directory directory,
-+  void Function(int percent) onProgress,
-+) async {
-+  final size = release.size;
-+  final digest = release.sha256;
-+  if (size == null ||
-+      size <= 0 ||
-+      size > _maxApkSize ||
-+      digest == null ||
-+      !RegExp(r'^[0-9a-f]{64}$').hasMatch(digest) ||
-+      !RegExp(r'^[0-9]+\.[0-9]+\.[0-9]+$').hasMatch(release.version)) {
-+    throw const FormatException('Missing or invalid APK integrity metadata');
-+  }
-+  final version = release.version;
-+  final name = 'The-EPMC-$version-Lite-arm64.apk';
-+  final expected = Uri.https(
-+    'github.com',
-+    '/$epmcReleaseRepo/releases/download/epmc-v$version/$name',
-+  );
-+  if (release.download != expected)
-+    throw const FormatException('Unexpected APK address');
-+  await directory.create(recursive: true);
-+  final file = File('${directory.path}/$name');
-+  if (await file.exists()) {
-+    if (await file.length() == size &&
-+        (await sha256.bind(file.openRead()).first).toString() == digest) {
-+      onProgress(100);
-+      return file;
-+    }
-+    await file.delete();
-+  }
-+  final partial = File('${file.path}.part');
-+  final client = HttpClient()..connectionTimeout = _ioTimeout;
-+  RandomAccessFile? sink;
-+  try {
-+    var uri = expected;
-+    HttpClientResponse? body;
-+    for (var hop = 0; hop <= 5; hop++) {
-+      if (!allowedEpmcAssetUri(uri))
-+        throw const FormatException('Untrusted download redirect');
-+      final request = await client.getUrl(uri).timeout(_ioTimeout);
-+      request.followRedirects = false;
-+      request.headers.set(HttpHeaders.userAgentHeader, 'The-EPMC-Android');
-+      final response = await request.close().timeout(_ioTimeout);
-+      if (response.statusCode == HttpStatus.ok) {
-+        body = response;
-+        break;
-+      }
-+      final next = response.headers.value(HttpHeaders.locationHeader);
-+      if (next == null ||
-+          !{301, 302, 303, 307, 308}.contains(response.statusCode)) {
-+        throw const HttpException('Could not download APK');
-+      }
-+      await response.timeout(_ioTimeout).drain<void>();
-+      uri = uri.resolve(next);
-+    }
-+    if (body == null ||
-+        (body.contentLength >= 0 && body.contentLength != size)) {
-+      throw const FormatException('APK download length does not match');
-+    }
-+    sink = await partial.open(mode: FileMode.write);
-+    var count = 0;
-+    var previous = -1;
-+    await for (final bytes in body.timeout(_ioTimeout)) {
-+      count += bytes.length;
-+      if (count > size)
-+        throw const FormatException('APK download was larger than expected');
-+      await sink.writeFrom(bytes);
-+      final percent = count * 100 ~/ size;
-+      if (percent != previous) onProgress(previous = percent);
-+    }
-+    await sink.close();
-+    sink = null;
-+    if (count != size ||
-+        (await sha256.bind(partial.openRead()).first).toString() != digest) {
-+      throw const FormatException('APK verification failed');
-+    }
-+    return await partial.rename(file.path);
-+  } finally {
-+    client.close(force: true);
++/// Talks only to the existing authenticated on-device core API. The core
++/// tests the URL through the active profile's final outbound, not Dart's
++/// network, and this does not open the VPN's mixed listener.
++final class CoreSiteTester {
++  CoreSiteTester._(this._port, this._secret, this._route, this._vpnRoute);
++  final int _port;
++  final String _secret;
++  final String _route;
++  final bool _vpnRoute;
++
++  static Future<CoreSiteTester?> load(Directory working) async {
 +    try {
-+      await sink?.close();
++      final file = File('${working.path}/data/current-config.json');
++      final bytes = <int>[];
++      await for (final chunk in file.openRead()) {
++        if (bytes.length + chunk.length > 16 * 1024 * 1024) return null;
++        bytes.addAll(chunk);
++      }
++      return fromConfig(jsonDecode(utf8.decode(bytes)));
++    } catch (_) {
++      return null;
++    }
++  }
++
++  static CoreSiteTester? fromConfig(Object? config) {
++    if (config is! Map) return null;
++    final experimental = config['experimental'];
++    if (experimental is! Map) return null;
++    final api = experimental['clash_api'];
++    final routing = config['route'];
++    if (api is! Map || routing is! Map) return null;
++    final controller = api['external_controller'];
++    final secret = api['secret'];
++    final route = routing['final'];
++    if (controller is! String ||
++        secret is! String ||
++        !RegExp(r'^[A-Za-z0-9_=-]{8,128}$').hasMatch(secret) ||
++        route is! String ||
++        route.isEmpty ||
++        route.length > 240 ||
++        route.contains('/') ||
++        route == '..' ||
++        route == '.') {
++      return null;
++    }
++    final match = RegExp(
++      r'^127\.0\.0\.1:([1-9][0-9]{0,4})$',
++    ).firstMatch(controller);
++    if (match == null) return null;
++    final port = int.parse(match.group(1)!);
++    if (port > 65535) return null;
++    final outboundTypes = <String, Map>{};
++    for (final items in [config['outbounds'], config['endpoints']]) {
++      if (items is! List) continue;
++      for (final item in items) {
++        if (item is Map && item['tag'] is String) {
++          outboundTypes[item['tag'] as String] = item;
++        }
++      }
++    }
++    // Fail closed for groups that could choose a direct or unknown member.
++    // A real proxy's dialer may open its remote tunnel directly; this check
++    // only follows group-member edges, not that tunnel's transport detour.
++    final checked = <String, bool>{};
++    bool viaVpn(String tag, Set<String> trail) {
++      if (checked.containsKey(tag)) return checked[tag]!;
++      final entry = outboundTypes[tag];
++      if (entry == null || trail.length >= 16 || !trail.add(tag)) return false;
++      final type = entry['type'];
++      final children = entry['outbounds'];
++      final result = switch (type) {
++        'selector' || 'urltest' || 'balancer' || 'fallback' =>
++          children is List &&
++              children.isNotEmpty &&
++              children.every((v) => v is String && viaVpn(v, trail)),
++        'direct' || 'block' || 'dns' || 'reject' || 'hinvalid' || null => false,
++        _ => type is String && type.isNotEmpty,
++      };
++      trail.remove(tag);
++      return checked[tag] = result;
++    }
++
++    return CoreSiteTester._(port, secret, route, viaVpn(route, {}));
++  }
++
++  Future<SiteProbe> probe(Uri site) async {
++    if (!_vpnRoute) return noSiteResponse(SiteProbeState.noVpnRoute);
++    if (!epmcLatencySites.any((item) => Uri.parse(item.$2) == site)) {
++      return noSiteResponse(SiteProbeState.coreRejected);
++    }
++    const deadline = Duration(seconds: 8);
++    final uri = Uri(
++      scheme: 'http',
++      host: '127.0.0.1',
++      port: _port,
++      pathSegments: ['proxies', _route, 'delay'],
++      queryParameters: {'timeout': '6500', 'url': site.toString()},
++    );
++    final client = HttpClient()
++      ..findProxy =
++          ((_) => 'DIRECT') // only to the authenticated loopback API
++      ..connectionTimeout = const Duration(seconds: 2);
++    Future<SiteProbe> request() async {
++      final req = await client.getUrl(uri);
++      req.followRedirects = false;
++      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_secret');
++      final response = await req.close();
++      if (response.statusCode == 504)
++        return noSiteResponse(SiteProbeState.timedOut);
++      if (response.statusCode == 503)
++        return noSiteResponse(SiteProbeState.unreachable);
++      if (response.statusCode != 200)
++        return noSiteResponse(SiteProbeState.coreRejected);
++      final bytes = <int>[];
++      await for (final chunk in response) {
++        if (bytes.length + chunk.length > 4096)
++          return noSiteResponse(SiteProbeState.coreRejected);
++        bytes.addAll(chunk);
++      }
++      final payload = jsonDecode(utf8.decode(bytes));
++      final delay = payload is Map ? payload['delay'] : null;
++      return delay is int && delay > 0 && delay <= 8000
++          ? (status: SiteProbeState.responded, milliseconds: delay)
++          : noSiteResponse(SiteProbeState.coreRejected);
++    }
++
++    try {
++      return await request().timeout(deadline);
++    } on TimeoutException {
++      return noSiteResponse(SiteProbeState.timedOut);
++    } on SocketException {
++      return noSiteResponse(SiteProbeState.coreUnavailable);
++    } catch (_) {
++      return noSiteResponse(SiteProbeState.coreRejected);
 +    } finally {
-+      if (await partial.exists()) await partial.delete();
++      client.close(force: true);
 +    }
 +  }
 +}
-diff -ruN upstream-clean/hiddify-app-5.9.15/test/epmc_update_download_checks.dart hiddify-app-5.9.15/test/epmc_update_download_checks.dart
+diff -ruN upstream-clean/hiddify-app-5.9.15/test/epmc_site_latency_checks.dart hiddify-app-5.9.15/test/epmc_site_latency_checks.dart
 --- /dev/null
-+++ hiddify-app-5.9.15/test/epmc_update_download_checks.dart
-@@ -0,0 +1,73 @@
++++ hiddify-app-5.9.15/test/epmc_site_latency_checks.dart
+@@ -0,0 +1,116 @@
++import 'dart:convert';
 +import 'dart:io';
 +
-+import 'package:crypto/crypto.dart';
++import '../lib/epmc/site_latency.dart';
 +
-+import '../lib/epmc/release_check.dart';
-+import '../lib/epmc/update_download.dart';
-+
-+void check(bool condition, String detail) {
-+  if (!condition) throw StateError(detail);
++void check(bool v, String why) {
++  if (!v) throw StateError(why);
 +}
 +
 +Future<void> main() async {
-+  for (final url in [
-+    'https://github.com/a',
-+    'https://release-assets.githubusercontent.com/a',
-+    'https://objects.githubusercontent.com/a',
++  for (final (ms, expected) in <(int?, int)>[
++    (null, 0),
++    (-1, 0),
++    (145, 3),
++    (150, 3),
++    (151, 2),
++    (350, 2),
++    (351, 1),
 +  ]) {
-+    check(allowedEpmcAssetUri(Uri.parse(url)), 'official redirect host');
++    check(siteLatencyLights(ms) == expected, 'Wrong lights for $ms');
 +  }
-+  for (final url in [
-+    'http://github.com/a',
-+    'https://github.com.example.org/a',
-+    'https://foo@github.com/a',
-+    'https://github.com:444/a',
-+  ]) {
-+    check(!allowedEpmcAssetUri(Uri.parse(url)), 'reject untrusted redirect');
-+  }
-+  const name = 'The-EPMC-2.1.4-Lite-arm64.apk';
-+  const link =
-+      'https://github.com/stoony-c/The-EPMC/releases/download/epmc-v2.1.4/$name';
-+  final sha = sha256.convert([1, 2, 3]).toString();
-+  final release = parseEpmcRelease({
-+    'tag_name': 'epmc-v2.1.4',
-+    'draft': false,
-+    'prerelease': false,
-+    'assets': [
-+      {
-+        'name': name,
-+        'state': 'uploaded',
-+        'browser_download_url': link,
-+        'size': 3,
-+        'digest': 'sha256:$sha',
-+      },
-+    ],
-+  }, '2.1.3');
 +  check(
-+    release?.sha256 == sha && release?.size == 3,
-+    'capture download integrity data',
++    epmcLatencySites.length == 6 &&
++        epmcLatencySites.every((s) => Uri.parse(s.$2).scheme == 'https'),
++    'site list',
 +  );
-+  final dir = await Directory.systemTemp.createTemp('epmc_test_');
++  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
++  final work = await Directory.systemTemp.createTemp('epmc-site-test-');
 +  try {
-+    final asset = await File('${dir.path}/$name').writeAsBytes([1, 2, 3]);
-+    final progress = <int>[];
-+    final file = await downloadEpmcUpdate(release!, dir, progress.add);
++    const secret = 'fake_local_credential';
++    const route = 'Main route §1';
++    var count = 0;
++    server.listen((r) async {
++      count++;
++      final good =
++          r.headers.value('Authorization') == 'Bearer $secret' &&
++          r.uri.pathSegments.join('|') == 'proxies|$route|delay' &&
++          r.uri.queryParameters['timeout'] == '6500';
++      final link = r.uri.queryParameters['url'];
++      if (!good) {
++        r.response.statusCode = 401;
++      } else if (link == epmcLatencySites[0].$2) {
++        r.response.write('{"delay":123}');
++      } else if (link == epmcLatencySites[1].$2) {
++        r.response.statusCode = 504;
++      } else if (link == epmcLatencySites[2].$2) {
++        r.response.redirect(Uri.parse('https://example.invalid/'));
++        return;
++      } else {
++        r.response.statusCode = 503;
++      }
++      await r.response.close();
++    });
++    Map<String, Object> config({
++      String? host,
++      List<String> members = const ['real'],
++    }) => {
++      'experimental': {
++        'clash_api': {
++          'external_controller': '${host ?? '127.0.0.1'}:${server.port}',
++          'secret': secret,
++        },
++      },
++      'route': {'final': route},
++      'outbounds': [
++        {'tag': route, 'type': 'selector', 'outbounds': members},
++        {'tag': 'real', 'type': 'vless'},
++        {'tag': 'direct', 'type': 'direct'},
++      ],
++    };
++    final f = File('${work.path}/data/current-config.json');
++    await f.create(recursive: true);
++    await f.writeAsString(jsonEncode(config()));
++    final probe = (await CoreSiteTester.load(work))!;
++    Future<SiteProbe> run(int i) =>
++        probe.probe(Uri.parse(epmcLatencySites[i].$2));
 +    check(
-+      file.path == asset.path && progress.single == 100,
-+      'reuse verified bytes without network',
++      (await run(0)).milliseconds == 123,
++      'uses core delay and local authorization',
 +    );
-+    try {
-+      await downloadEpmcUpdate(
-+        EpmcRelease('2.1.4', Uri.parse(link), ''),
-+        dir,
-+        (_) {},
-+      );
-+      throw StateError('missing integrity data accepted');
-+    } on FormatException {
-+      // Rejected before cache or network.
-+    }
++    check((await run(1)).status == SiteProbeState.timedOut, 'explicit timeout');
++    check(
++      (await run(2)).status == SiteProbeState.coreRejected,
++      'does not follow redirect',
++    );
++    check((await run(3)).status == SiteProbeState.unreachable, 'site error');
++    check(
++      CoreSiteTester.fromConfig(config(host: '0.0.0.0')) == null,
++      'no non-loopback calls',
++    );
++    final direct = CoreSiteTester.fromConfig(
++      config(members: ['real', 'direct']),
++    )!;
++    check(
++      (await direct.probe(Uri.parse(epmcLatencySites.first.$2))).status ==
++          SiteProbeState.noVpnRoute,
++      'reject direct-capable group',
++    );
++    final cycle = CoreSiteTester.fromConfig(config(members: [route]))!;
++    check(
++      (await cycle.probe(Uri.parse(epmcLatencySites.first.$2))).status ==
++          SiteProbeState.noVpnRoute,
++      'reject invalid group',
++    );
++    check(
++      (await probe.probe(Uri.parse('https://example.invalid/'))).status ==
++          SiteProbeState.coreRejected,
++      'only offered sites',
++    );
++    check(count == 4, 'no requests for invalid routes or unsupported targets');
++    print('The EPMC authenticated core site latency checks passed.');
 +  } finally {
-+    await dir.delete(recursive: true);
++    await server.close(force: true);
++    await work.delete(recursive: true);
 +  }
-+  print('The EPMC in-app updater checks passed.');
 +}
 diff -ruN upstream-clean/hiddify-app-5.9.15/lib/epmc/epmc_lite.dart hiddify-app-5.9.15/lib/epmc/epmc_lite.dart
 --- /dev/null
 +++ hiddify-app-5.9.15/lib/epmc/epmc_lite.dart
-@@ -0,0 +1,2024 @@
+@@ -0,0 +1,1960 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:io';
@@ -2593,7 +2698,6 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/lib/epmc/epmc_lite.dart hiddify-app-
 +import 'package:hiddify/epmc/app_regions.dart';
 +import 'package:hiddify/epmc/brick_wall.dart';
 +import 'package:hiddify/epmc/release_check.dart';
-+import 'package:hiddify/epmc/update_download.dart';
 +import 'package:hiddify/epmc/screen_shatter.dart';
 +import 'package:hiddify/epmc/speed_endpoint.dart';
 +import 'package:hiddify/epmc/site_latency.dart';
@@ -2618,7 +2722,7 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/lib/epmc/epmc_lite.dart hiddify-app-
 +import 'package:installed_apps/installed_apps.dart';
 +import 'package:mobile_scanner/mobile_scanner.dart';
 +import 'package:package_info_plus/package_info_plus.dart';
-+import 'package:path_provider/path_provider.dart';
++import 'package:url_launcher/url_launcher.dart';
 +
 +const _mint = Color(0xff78e6bd);
 +const _background = Color(0xff121a19);
@@ -2675,8 +2779,6 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/lib/epmc/epmc_lite.dart hiddify-app-
 +  ({int delayMs, double? mbps})? _manualSpeedResult;
 +  bool _checkingRelease = false;
 +  bool _showingRelease = false;
-+  File? _awaitingInstallPermission;
-+  static const _installer = MethodChannel('com.hiddify.app/platform');
 +  final _eggBoundary = GlobalKey();
 +  final _eggTaps = Stopwatch();
 +  late final AnimationController _shatter;
@@ -2720,7 +2822,6 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/lib/epmc/epmc_lite.dart hiddify-app-
 +      onResume: () {
 +        unawaited(ref.read(hiddifyCoreServiceProvider).init());
 +        if (_eggPaused) unawaited(_resumeEgg());
-+        if (_awaitingInstallPermission != null) unawaited(_resumeUpdateInstall());
 +      },
 +    );
 +    if (Platform.isAndroid) {
@@ -2805,85 +2906,25 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/lib/epmc/epmc_lite.dart hiddify-app-
 +            ),
 +            FilledButton(
 +              onPressed: () => Navigator.of(context).pop(true),
-+              child: const Text('立刻下载'),
++              child: const Text('浏览器下载'),
 +            ),
 +          ],
 +        ),
 +      );
-+      if (download == true && mounted) await _downloadUpdate(release);
++      if (download == true && mounted) await _openUpdateInBrowser(release.download);
 +    } finally {
 +      _showingRelease = false;
 +    }
 +  }
 +
-+  Future<void> _downloadUpdate(EpmcRelease release) async {
-+    final progress = ValueNotifier<int>(0);
-+    final navigator = Navigator.of(context, rootNavigator: true);
-+    final dialog = DialogRoute<void>(
-+      context: context,
-+      barrierDismissible: false,
-+      builder: (context) => PopScope(
-+        canPop: false,
-+        child: AlertDialog(
-+          title: const Text('正在下载更新'),
-+          content: ValueListenableBuilder<int>(
-+            valueListenable: progress,
-+            builder: (_, percent, _) => Column(
-+              mainAxisSize: MainAxisSize.min,
-+              children: [
-+                LinearProgressIndicator(value: percent / 100),
-+                const SizedBox(height: 12),
-+                Text(percent == 100 ? '正在校验安装包…' : '$percent%'),
-+              ],
-+            ),
-+          ),
-+        ),
-+      ),
-+    );
-+    final closed = navigator.push(dialog);
-+    File? file;
++  Future<void> _openUpdateInBrowser(Uri uri) async {
 +    try {
-+      final temp = await getTemporaryDirectory();
-+      file = await downloadEpmcUpdate(
-+        release,
-+        Directory('${temp.path}/updates'),
-+        (percent) => progress.value = percent,
-+      );
++      // The release checker has already matched the exact HTTPS release asset.
++      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
 +    } catch (_) {
-+      if (mounted) _toast('下载或校验失败，未安装更新。请重试。');
-+    } finally {
-+      if (navigator.mounted && dialog.isActive) navigator.removeRoute(dialog);
-+      await closed;
-+      progress.dispose();
++      // Give a visible error if Android cannot open the download link.
 +    }
-+    if (file != null && mounted) await _installUpdate(file);
-+  }
-+
-+  Future<void> _installUpdate(File file) async {
-+    try {
-+      final status = await _installer.invokeMethod<String>('install_apk', file.path);
-+      if (!mounted) return;
-+      if (status == 'permission') {
-+        _awaitingInstallPermission = file;
-+        _toast('允许此应用安装后，返回即可继续。');
-+      } else if (status != 'started') {
-+        _toast('系统没有打开安装器，未安装更新。');
-+      }
-+    } catch (_) {
-+      if (mounted) _toast('无法打开安卓安装器，请重试。');
-+    }
-+  }
-+
-+  Future<void> _resumeUpdateInstall() async {
-+    final file = _awaitingInstallPermission;
-+    if (file == null) return;
-+    _awaitingInstallPermission = null;
-+    try {
-+      final allowed = await _installer.invokeMethod<bool>('can_install_apks');
-+      if (mounted && allowed == true) await _installUpdate(file);
-+    } catch (_) {
-+      if (mounted) _toast('无法检查安装权限，请重试。');
-+    }
++    if (mounted) _toast('无法打开浏览器。请确认手机已安装可用的浏览器。');
 +  }
 +
 +  void _tapVpnTitle() {
@@ -4599,300 +4640,5 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/lib/epmc/epmc_lite.dart hiddify-app-
 +        ),
 +      ),
 +    );
-+  }
-+}
-diff -ruN upstream-clean/hiddify-app-5.9.15/lib/epmc/site_latency.dart hiddify-app-5.9.15/lib/epmc/site_latency.dart
---- /dev/null
-+++ hiddify-app-5.9.15/lib/epmc/site_latency.dart
-@@ -0,0 +1,171 @@
-+import 'dart:async';
-+import 'dart:convert';
-+import 'dart:io';
-+
-+const epmcLatencySites = <(String, String)>[
-+  ('Google', 'https://www.google.com/'),
-+  ('YouTube', 'https://www.youtube.com/'),
-+  ('X', 'https://x.com/'),
-+  ('Facebook', 'https://www.facebook.com/'),
-+  ('GitHub', 'https://github.com/'),
-+  ('ChatGPT', 'https://chatgpt.com/'),
-+];
-+
-+int siteLatencyLights(int? milliseconds) {
-+  if (milliseconds == null || milliseconds < 0) return 0;
-+  if (milliseconds <= 150) return 3;
-+  return milliseconds <= 350 ? 2 : 1;
-+}
-+
-+enum SiteProbeState {
-+  responded,
-+  timedOut,
-+  coreUnavailable,
-+  coreRejected,
-+  noVpnRoute,
-+  unreachable,
-+}
-+
-+typedef SiteProbe = ({SiteProbeState status, int? milliseconds});
-+SiteProbe noSiteResponse(SiteProbeState status) =>
-+    (status: status, milliseconds: null);
-+
-+/// Talks only to the existing authenticated on-device core API. The core
-+/// tests the URL through the active profile's final outbound, not Dart's
-+/// network, and this does not open the VPN's mixed listener.
-+final class CoreSiteTester {
-+  CoreSiteTester._(this._port, this._secret, this._route, this._vpnRoute);
-+  final int _port;
-+  final String _secret;
-+  final String _route;
-+  final bool _vpnRoute;
-+
-+  static Future<CoreSiteTester?> load(Directory working) async {
-+    try {
-+      final file = File('${working.path}/data/current-config.json');
-+      final bytes = <int>[];
-+      await for (final chunk in file.openRead()) {
-+        if (bytes.length + chunk.length > 16 * 1024 * 1024) return null;
-+        bytes.addAll(chunk);
-+      }
-+      return fromConfig(jsonDecode(utf8.decode(bytes)));
-+    } catch (_) {
-+      return null;
-+    }
-+  }
-+
-+  static CoreSiteTester? fromConfig(Object? config) {
-+    if (config is! Map) return null;
-+    final experimental = config['experimental'];
-+    if (experimental is! Map) return null;
-+    final api = experimental['clash_api'];
-+    final routing = config['route'];
-+    if (api is! Map || routing is! Map) return null;
-+    final controller = api['external_controller'];
-+    final secret = api['secret'];
-+    final route = routing['final'];
-+    if (controller is! String ||
-+        secret is! String ||
-+        !RegExp(r'^[A-Za-z0-9_=-]{8,128}$').hasMatch(secret) ||
-+        route is! String ||
-+        route.isEmpty ||
-+        route.length > 240 ||
-+        route.contains('/') ||
-+        route == '..' ||
-+        route == '.') {
-+      return null;
-+    }
-+    final match = RegExp(
-+      r'^127\.0\.0\.1:([1-9][0-9]{0,4})$',
-+    ).firstMatch(controller);
-+    if (match == null) return null;
-+    final port = int.parse(match.group(1)!);
-+    if (port > 65535) return null;
-+    final outboundTypes = <String, Map>{};
-+    for (final items in [config['outbounds'], config['endpoints']]) {
-+      if (items is! List) continue;
-+      for (final item in items) {
-+        if (item is Map && item['tag'] is String) {
-+          outboundTypes[item['tag'] as String] = item;
-+        }
-+      }
-+    }
-+    // Fail closed for groups that could choose a direct or unknown member.
-+    // A real proxy's dialer may open its remote tunnel directly; this check
-+    // only follows group-member edges, not that tunnel's transport detour.
-+    final checked = <String, bool>{};
-+    bool viaVpn(String tag, Set<String> trail) {
-+      if (checked.containsKey(tag)) return checked[tag]!;
-+      final entry = outboundTypes[tag];
-+      if (entry == null || trail.length >= 16 || !trail.add(tag)) return false;
-+      final type = entry['type'];
-+      final children = entry['outbounds'];
-+      final result = switch (type) {
-+        'selector' || 'urltest' || 'balancer' || 'fallback' =>
-+          children is List &&
-+              children.isNotEmpty &&
-+              children.every((v) => v is String && viaVpn(v, trail)),
-+        'direct' || 'block' || 'dns' || 'reject' || 'hinvalid' || null => false,
-+        _ => type is String && type.isNotEmpty,
-+      };
-+      trail.remove(tag);
-+      return checked[tag] = result;
-+    }
-+
-+    return CoreSiteTester._(port, secret, route, viaVpn(route, {}));
-+  }
-+
-+  Future<SiteProbe> probe(Uri site) async {
-+    if (!_vpnRoute) return noSiteResponse(SiteProbeState.noVpnRoute);
-+    if (!epmcLatencySites.any((item) => Uri.parse(item.$2) == site)) {
-+      return noSiteResponse(SiteProbeState.coreRejected);
-+    }
-+    const deadline = Duration(seconds: 8);
-+    final uri = Uri(
-+      scheme: 'http',
-+      host: '127.0.0.1',
-+      port: _port,
-+      pathSegments: ['proxies', _route, 'delay'],
-+      queryParameters: {'timeout': '6500', 'url': site.toString()},
-+    );
-+    final client = HttpClient()
-+      ..findProxy =
-+          ((_) => 'DIRECT') // only to the authenticated loopback API
-+      ..connectionTimeout = const Duration(seconds: 2);
-+    Future<SiteProbe> request() async {
-+      final req = await client.getUrl(uri);
-+      req.followRedirects = false;
-+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_secret');
-+      final response = await req.close();
-+      if (response.statusCode == 504)
-+        return noSiteResponse(SiteProbeState.timedOut);
-+      if (response.statusCode == 503)
-+        return noSiteResponse(SiteProbeState.unreachable);
-+      if (response.statusCode != 200)
-+        return noSiteResponse(SiteProbeState.coreRejected);
-+      final bytes = <int>[];
-+      await for (final chunk in response) {
-+        if (bytes.length + chunk.length > 4096)
-+          return noSiteResponse(SiteProbeState.coreRejected);
-+        bytes.addAll(chunk);
-+      }
-+      final payload = jsonDecode(utf8.decode(bytes));
-+      final delay = payload is Map ? payload['delay'] : null;
-+      return delay is int && delay > 0 && delay <= 8000
-+          ? (status: SiteProbeState.responded, milliseconds: delay)
-+          : noSiteResponse(SiteProbeState.coreRejected);
-+    }
-+
-+    try {
-+      return await request().timeout(deadline);
-+    } on TimeoutException {
-+      return noSiteResponse(SiteProbeState.timedOut);
-+    } on SocketException {
-+      return noSiteResponse(SiteProbeState.coreUnavailable);
-+    } catch (_) {
-+      return noSiteResponse(SiteProbeState.coreRejected);
-+    } finally {
-+      client.close(force: true);
-+    }
-+  }
-+}
-diff -ruN upstream-clean/hiddify-app-5.9.15/test/epmc_site_latency_checks.dart hiddify-app-5.9.15/test/epmc_site_latency_checks.dart
---- /dev/null
-+++ hiddify-app-5.9.15/test/epmc_site_latency_checks.dart
-@@ -0,0 +1,116 @@
-+import 'dart:convert';
-+import 'dart:io';
-+
-+import '../lib/epmc/site_latency.dart';
-+
-+void check(bool v, String why) {
-+  if (!v) throw StateError(why);
-+}
-+
-+Future<void> main() async {
-+  for (final (ms, expected) in <(int?, int)>[
-+    (null, 0),
-+    (-1, 0),
-+    (145, 3),
-+    (150, 3),
-+    (151, 2),
-+    (350, 2),
-+    (351, 1),
-+  ]) {
-+    check(siteLatencyLights(ms) == expected, 'Wrong lights for $ms');
-+  }
-+  check(
-+    epmcLatencySites.length == 6 &&
-+        epmcLatencySites.every((s) => Uri.parse(s.$2).scheme == 'https'),
-+    'site list',
-+  );
-+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-+  final work = await Directory.systemTemp.createTemp('epmc-site-test-');
-+  try {
-+    const secret = 'fake_local_credential';
-+    const route = 'Main route §1';
-+    var count = 0;
-+    server.listen((r) async {
-+      count++;
-+      final good =
-+          r.headers.value('Authorization') == 'Bearer $secret' &&
-+          r.uri.pathSegments.join('|') == 'proxies|$route|delay' &&
-+          r.uri.queryParameters['timeout'] == '6500';
-+      final link = r.uri.queryParameters['url'];
-+      if (!good) {
-+        r.response.statusCode = 401;
-+      } else if (link == epmcLatencySites[0].$2) {
-+        r.response.write('{"delay":123}');
-+      } else if (link == epmcLatencySites[1].$2) {
-+        r.response.statusCode = 504;
-+      } else if (link == epmcLatencySites[2].$2) {
-+        r.response.redirect(Uri.parse('https://example.invalid/'));
-+        return;
-+      } else {
-+        r.response.statusCode = 503;
-+      }
-+      await r.response.close();
-+    });
-+    Map<String, Object> config({
-+      String? host,
-+      List<String> members = const ['real'],
-+    }) => {
-+      'experimental': {
-+        'clash_api': {
-+          'external_controller': '${host ?? '127.0.0.1'}:${server.port}',
-+          'secret': secret,
-+        },
-+      },
-+      'route': {'final': route},
-+      'outbounds': [
-+        {'tag': route, 'type': 'selector', 'outbounds': members},
-+        {'tag': 'real', 'type': 'vless'},
-+        {'tag': 'direct', 'type': 'direct'},
-+      ],
-+    };
-+    final f = File('${work.path}/data/current-config.json');
-+    await f.create(recursive: true);
-+    await f.writeAsString(jsonEncode(config()));
-+    final probe = (await CoreSiteTester.load(work))!;
-+    Future<SiteProbe> run(int i) =>
-+        probe.probe(Uri.parse(epmcLatencySites[i].$2));
-+    check(
-+      (await run(0)).milliseconds == 123,
-+      'uses core delay and local authorization',
-+    );
-+    check((await run(1)).status == SiteProbeState.timedOut, 'explicit timeout');
-+    check(
-+      (await run(2)).status == SiteProbeState.coreRejected,
-+      'does not follow redirect',
-+    );
-+    check((await run(3)).status == SiteProbeState.unreachable, 'site error');
-+    check(
-+      CoreSiteTester.fromConfig(config(host: '0.0.0.0')) == null,
-+      'no non-loopback calls',
-+    );
-+    final direct = CoreSiteTester.fromConfig(
-+      config(members: ['real', 'direct']),
-+    )!;
-+    check(
-+      (await direct.probe(Uri.parse(epmcLatencySites.first.$2))).status ==
-+          SiteProbeState.noVpnRoute,
-+      'reject direct-capable group',
-+    );
-+    final cycle = CoreSiteTester.fromConfig(config(members: [route]))!;
-+    check(
-+      (await cycle.probe(Uri.parse(epmcLatencySites.first.$2))).status ==
-+          SiteProbeState.noVpnRoute,
-+      'reject invalid group',
-+    );
-+    check(
-+      (await probe.probe(Uri.parse('https://example.invalid/'))).status ==
-+          SiteProbeState.coreRejected,
-+      'only offered sites',
-+    );
-+    check(count == 4, 'no requests for invalid routes or unsupported targets');
-+    print('The EPMC authenticated core site latency checks passed.');
-+  } finally {
-+    await server.close(force: true);
-+    await work.delete(recursive: true);
 +  }
 +}
