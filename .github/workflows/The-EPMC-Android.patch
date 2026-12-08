@@ -702,10 +702,18 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddif
 +        v.animate().alpha(1f).translationY(0f).setStartDelay(delay).setDuration(330).start();
 +    }
 +}
-diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt hiddify-app-5.9.15/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt
---- upstream-clean/hiddify-app-5.9.15/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt	2026-11-18 16:43:20.000000000 -0800
-+++ hiddify-app-5.9.15/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt	2026-12-07 21:06:12.899636703 -0800
-@@ -53,6 +53,27 @@
+diff -ruN a/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt b/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt
+--- a/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt
++++ b/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt
+@@ -23,6 +23,7 @@
+ import com.hiddify.hiddify.constant.Status
+ import io.flutter.embedding.android.FlutterFragmentActivity
+ import io.flutter.embedding.engine.FlutterEngine
++import io.flutter.plugin.common.MethodChannel
+ import kotlinx.coroutines.CompletableDeferred
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.launch
+@@ -53,11 +54,60 @@
          // versions, with transparent bars the Flutter UI draws behind. After super, which
          // tints the status bar for its own fullscreen look.
          enableEdgeToEdge()
@@ -718,21 +726,54 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/kotlin/com/hidd
 +        }
 +        outer.addView(area, android.widget.FrameLayout.LayoutParams(-1, -1))
 +        FloatGear.attach(this, area) { anchor ->
-+            android.widget.PopupMenu(this, anchor).apply {
-+                menu.add("切换 3X 管理后台")
-+                setOnMenuItemClickListener {
-+                    startActivity(Intent(this@MainActivity, PanelActivity::class.java))
-+                    true
-+                }
-+                show()
-+            }
++            showGearMenu(anchor)
 +        }
 +        addContentView(outer, android.view.ViewGroup.LayoutParams(-1, -1))
 +        outer.requestApplyInsets()
 +
++    }
++
++    private var updateChannel: MethodChannel? = null
++
++    private fun showGearMenu(anchor: android.view.View) {
++        val density = resources.displayMetrics.density
++        val row = android.widget.LinearLayout(this).apply {
++            orientation = android.widget.LinearLayout.HORIZONTAL
++            setPadding((6 * density).toInt(), 0, (6 * density).toInt(), 0)
++            background = android.graphics.drawable.GradientDrawable().apply {
++                cornerRadius = 16 * density
++                setColor(android.graphics.Color.rgb(29, 41, 38))
++            }
++        }
++        val menu = android.widget.PopupWindow(
++            row, android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
++            android.view.ViewGroup.LayoutParams.WRAP_CONTENT, true
++        ).apply {
++            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
++            isOutsideTouchable = true
++            elevation = 8 * density
++        }
++        fun addAction(label: String, action: () -> Unit) {
++            val button = android.widget.Button(this, null, android.R.attr.borderlessButtonStyle).apply {
++                text = label
++                isAllCaps = false
++                setTextColor(android.graphics.Color.WHITE)
++                setOnClickListener { menu.dismiss(); action() }
++            }
++            row.addView(button, android.widget.LinearLayout.LayoutParams(-2, -2))
++        }
++        addAction("3X 管理后台") { startActivity(Intent(this, PanelActivity::class.java)) }
++        addAction("检查更新") { updateChannel?.invokeMethod("checkForUpdate", null) }
++        menu.showAsDropDown(anchor, 0, 0, android.view.Gravity.END)
      }
  
      override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+         super.configureFlutterEngine(flutterEngine)
+         instance = this
++        updateChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "the_epmc/update")
+         reconnect()
+         flutterEngine.plugins.add(MethodHandler(lifecycleScope))
+         flutterEngine.plugins.add(PlatformSettingsHandler())
 diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_panel.xml hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_panel.xml
 --- upstream-clean/hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_panel.xml	1969-12-31 16:00:00.000000000 -0800
 +++ hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_panel.xml	2026-12-07 20:39:40.834761300 -0800
@@ -1007,7 +1048,7 @@ diff -ruN a/lib/epmc/brick_wall.dart b/lib/epmc/brick_wall.dart
 diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 --- /dev/null
 +++ b/lib/epmc/epmc_lite.dart
-@@ -0,0 +1,1068 @@
+@@ -0,0 +1,1129 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:io';
@@ -1090,6 +1131,9 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +  late final AppLifecycleListener _lifecycle;
 +  bool? _breaking;
 +  bool _busy = false;
++  bool _checkingRelease = false;
++  bool _showingRelease = false;
++  static const _updateChannel = MethodChannel('the_epmc/update');
 +
 +  @override
 +  void initState() {
@@ -1112,34 +1156,91 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +        unawaited(ref.read(hiddifyCoreServiceProvider).init());
 +      },
 +    );
-+    WidgetsBinding.instance.addPostFrameCallback((_) {
-+      if (mounted && Platform.isAndroid) unawaited(_checkVersion());
-+    });
++    if (Platform.isAndroid) {
++      _updateChannel.setMethodCallHandler((call) async {
++        if (call.method == 'checkForUpdate') {
++          await _checkVersion(manual: true);
++        }
++      });
++      WidgetsBinding.instance.addPostFrameCallback((_) {
++        if (mounted) unawaited(_checkVersion());
++      });
++    }
 +  }
 +
-+  Future<void> _checkVersion() async {
-+    final String installed;
-+    try {
-+      installed = (await PackageInfo.fromPlatform()).version;
-+    } catch (_) {
++  Future<void> _checkVersion({bool manual = false}) async {
++    if (_showingRelease) return;
++    if (_checkingRelease) {
++      if (manual) _toast('正在检查更新…');
 +      return;
 +    }
-+    final release = await checkEpmcRelease(installed);
-+    if (!mounted || release == null) return;
-+    _offerUpdate(release);
++    _checkingRelease = true;
++    try {
++      final installed = (await PackageInfo.fromPlatform()).version;
++      final release = await checkEpmcRelease(installed);
++      if (!mounted) return;
++      if (release != null) {
++        await _offerUpdate(release);
++      } else if (manual) {
++        _toast('没有发现可安装的新版本。');
++      }
++    } catch (_) {
++      if (manual && mounted) _toast('暂时无法连接 GitHub，请稍后再试。');
++    } finally {
++      _checkingRelease = false;
++    }
 +  }
 +
-+  void _offerUpdate(EpmcRelease release) {
-+    ScaffoldMessenger.of(context).showSnackBar(
-+      SnackBar(
-+        content: Text('发现新版 The EPMC ${release.version}'),
-+        duration: const Duration(seconds: 10),
-+        action: SnackBarAction(
-+          label: '下载更新',
-+          onPressed: () => unawaited(_openUpdate(release.download)),
++  Future<void> _offerUpdate(EpmcRelease release) async {
++    if (_showingRelease || !mounted) return;
++    _showingRelease = true;
++    try {
++      final download = await showDialog<bool>(
++        context: context,
++        builder: (context) => AlertDialog(
++          titlePadding: const EdgeInsets.fromLTRB(24, 13, 10, 0),
++          title: Row(
++            children: [
++              Expanded(child: Text('发现新版 ${release.version}')),
++              IconButton(
++                tooltip: '关闭',
++                icon: const Icon(Icons.close_rounded),
++                onPressed: () => Navigator.of(context).pop(false),
++              ),
++            ],
++          ),
++          content: ConstrainedBox(
++            constraints: const BoxConstraints(maxWidth: 480, maxHeight: 300),
++            child: SingleChildScrollView(
++              child: Column(
++                mainAxisSize: MainAxisSize.min,
++                crossAxisAlignment: CrossAxisAlignment.start,
++                children: [
++                  Text('更新公告', style: Theme.of(context).textTheme.titleSmall),
++                  const SizedBox(height: 8),
++                  SelectableText(
++                    release.notes.isEmpty ? '本次发布没有附更新说明。' : release.notes,
++                  ),
++                ],
++              ),
++            ),
++          ),
++          actions: [
++            TextButton(
++              onPressed: () => Navigator.of(context).pop(false),
++              child: const Text('不更新'),
++            ),
++            FilledButton(
++              onPressed: () => Navigator.of(context).pop(true),
++              child: const Text('立刻下载'),
++            ),
++          ],
 +        ),
-+      ),
-+    );
++      );
++      if (download == true && mounted) await _openUpdate(release.download);
++    } finally {
++      _showingRelease = false;
++    }
 +  }
 +
 +  Future<void> _openUpdate(Uri uri) async {
@@ -1153,6 +1254,7 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +
 +  @override
 +  void dispose() {
++    if (Platform.isAndroid) _updateChannel.setMethodCallHandler(null);
 +    _lifecycle.dispose();
 +    _wall.dispose();
 +    super.dispose();
@@ -2455,16 +2557,17 @@ diff -ruN a/test/epmc_brick_wall_test.dart b/test/epmc_brick_wall_test.dart
 diff -ruN a/lib/epmc/release_check.dart b/lib/epmc/release_check.dart
 --- /dev/null
 +++ b/lib/epmc/release_check.dart
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,97 @@
 +import 'dart:convert';
 +import 'dart:io';
 +
 +const epmcReleaseRepo = 'stoony-c/The-EPMC';
 +
 +class EpmcRelease {
-+  const EpmcRelease(this.version, this.download);
++  const EpmcRelease(this.version, this.download, this.notes);
 +  final String version;
 +  final Uri download;
++  final String notes;
 +}
 +
 +List<int>? _parts(String value) {
@@ -2482,8 +2585,13 @@ diff -ruN a/lib/epmc/release_check.dart b/lib/epmc/release_check.dart
 +    return null;
 +  final tag = payload['tag_name'];
 +  final old = _parts(installed);
-+  final next = tag is String ? _parts(tag) : null;
-+  if (tag is! String || !tag.startsWith('v') || old == null || next == null)
++  final next = tag is String && tag.startsWith('epmc-v')
++      ? _parts(tag.substring(6))
++      : null;
++  if (tag is! String ||
++      !tag.startsWith('epmc-v') ||
++      old == null ||
++      next == null)
 +    return null;
 +  var ordering = 0;
 +  for (var i = 0; i < 3 && ordering == 0; i++) {
@@ -2503,7 +2611,10 @@ diff -ruN a/lib/epmc/release_check.dart b/lib/epmc/release_check.dart
 +        asset['name'] == name &&
 +        asset['state'] == 'uploaded' &&
 +        asset['browser_download_url'] == expected.toString()) {
-+      return EpmcRelease(version, expected);
++      final body = payload['body'];
++      final clean = body is String ? body.trim() : '';
++      final notes = String.fromCharCodes(clean.runes.take(6000));
++      return EpmcRelease(version, expected, notes);
 +    }
 +  }
 +  return null;
@@ -2523,11 +2634,16 @@ diff -ruN a/lib/epmc/release_check.dart b/lib/epmc/release_check.dart
 +    );
 +    request.headers.set(HttpHeaders.userAgentHeader, 'The-EPMC-Android');
 +    final response = await request.close();
-+    if (response.statusCode != HttpStatus.ok) return null;
++    if (response.statusCode == HttpStatus.notFound) return null;
++    if (response.statusCode != HttpStatus.ok) {
++      throw const HttpException('GitHub release check unavailable');
++    }
 +    const limit = 256 * 1024;
 +    final data = <int>[];
 +    await for (final chunk in response) {
-+      if (data.length + chunk.length > limit) return null;
++      if (data.length + chunk.length > limit) {
++        throw const FormatException('Oversize release response');
++      }
 +      data.addAll(chunk);
 +    }
 +    return parseEpmcRelease(jsonDecode(utf8.decode(data)), installed);
@@ -2535,9 +2651,6 @@ diff -ruN a/lib/epmc/release_check.dart b/lib/epmc/release_check.dart
 +
 +  try {
 +    return await fetch().timeout(timeout);
-+  } catch (_) {
-+    // A blocked network, rate limit, or unavailable GitHub must not block launch.
-+    return null;
 +  } finally {
 +    client.close(force: true);
 +  }
@@ -2545,7 +2658,7 @@ diff -ruN a/lib/epmc/release_check.dart b/lib/epmc/release_check.dart
 diff -ruN a/test/epmc_release_checks.dart b/test/epmc_release_checks.dart
 --- /dev/null
 +++ b/test/epmc_release_checks.dart
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,71 @@
 +import '../lib/epmc/release_check.dart';
 +
 +void check(bool condition, String message) {
@@ -2555,17 +2668,18 @@ diff -ruN a/test/epmc_release_checks.dart b/test/epmc_release_checks.dart
 +void main() {
 +  const asset = 'The-EPMC-2.10.0-Lite-arm64.apk';
 +  const url =
-+      'https://github.com/stoony-c/The-EPMC/releases/download/v2.10.0/$asset';
++      'https://github.com/stoony-c/The-EPMC/releases/download/epmc-v2.10.0/$asset';
 +  Map<String, Object> make({
 +    String link = url,
 +    String name = asset,
 +    String state = 'uploaded',
 +    bool draft = false,
 +    bool pre = false,
-+    String tag = 'v2.10.0',
++    String tag = 'epmc-v2.10.0',
 +  }) => {
 +    'tag_name': tag,
 +    'draft': draft,
++    'body': '  新增更新公告。  ',
 +    'prerelease': pre,
 +    'assets': [
 +      {'name': name, 'state': state, 'browser_download_url': link},
@@ -2576,6 +2690,11 @@ diff -ruN a/test/epmc_release_checks.dart b/test/epmc_release_checks.dart
 +    valid?.version == '2.10.0' && valid?.download.toString() == url,
 +    'accepts only correctly versioned official APK',
 +  );
++  check(
++    parseEpmcRelease(make(tag: 'v2.10.0'), '2.1.0') == null,
++    'ignores upstream tag',
++  );
++  check(valid?.notes == '新增更新公告。', 'includes the published release notes');
 +  check(parseEpmcRelease(make(), '2.10.0') == null, 'ignores same version');
 +  check(parseEpmcRelease(make(), '3.0.0') == null, 'ignores downgrade');
 +  check(parseEpmcRelease(make(), 'bad') == null, 'invalid current version');
@@ -2585,7 +2704,7 @@ diff -ruN a/test/epmc_release_checks.dart b/test/epmc_release_checks.dart
 +  );
 +  check(parseEpmcRelease(make(draft: true), '2.1.0') == null, 'ignores draft');
 +  check(
-+    parseEpmcRelease(make(tag: 'v2.10.0-rc.1'), '2.1.0') == null,
++    parseEpmcRelease(make(tag: 'epmc-v2.10.0-rc.1'), '2.1.0') == null,
 +    'ignores suffixed tag',
 +  );
 +  check(
