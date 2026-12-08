@@ -1162,7 +1162,7 @@ diff -ruN a/lib/epmc/brick_wall.dart b/lib/epmc/brick_wall.dart
 diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 --- /dev/null
 +++ b/lib/epmc/epmc_lite.dart
-@@ -0,0 +1,1523 @@
+@@ -0,0 +1,1778 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:io';
@@ -1750,6 +1750,270 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +    null => _siteTesting ? '检测中…' : '未检测',
 +  };
 +
++  String _profileName(ProfileEntity p) => p.userOverride?.name ?? p.name;
++
++  Future<void> _chooseProfile(
++    List<ProfileEntity> profiles,
++    ProfileEntity? active,
++  ) async {
++    final choice =
++        await showModalBottomSheet<({ProfileEntity profile, bool manage})>(
++          context: context,
++          showDragHandle: true,
++          builder: (ctx) => SafeArea(
++            child: ListView(
++              shrinkWrap: true,
++              children: [
++                for (final p in [
++                  ...profiles.where((p) => p.pinned),
++                  ...profiles.where((p) => !p.pinned),
++                ])
++                  ListTile(
++                    leading: p.pinned
++                        ? const Icon(Icons.push_pin_outlined)
++                        : null,
++                    title: Text(
++                      _profileName(p),
++                      maxLines: 1,
++                      overflow: TextOverflow.ellipsis,
++                    ),
++                    selected: p.id == active?.id,
++                    onTap: () =>
++                        Navigator.pop(ctx, (profile: p, manage: false)),
++                    onLongPress: () =>
++                        Navigator.pop(ctx, (profile: p, manage: true)),
++                    trailing: IconButton(
++                      tooltip: '管理配置',
++                      icon: const Icon(Icons.more_horiz),
++                      onPressed: () =>
++                          Navigator.pop(ctx, (profile: p, manage: true)),
++                    ),
++                  ),
++              ],
++            ),
++          ),
++        );
++    if (!mounted || choice == null) return;
++    final p = choice.profile;
++    if (choice.manage) {
++      await _manageProfile(p);
++    } else {
++      await _work(() async {
++        (await (await _repo).setAsActive(p.id).run()).getOrElse((f) => throw f);
++      });
++    }
++  }
++
++  Future<void> _manageProfile(ProfileEntity profile) async {
++    final action = await showModalBottomSheet<String>(
++      context: context,
++      showDragHandle: true,
++      builder: (ctx) => SafeArea(
++        child: Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            ListTile(
++              title: Text(
++                _profileName(profile),
++                maxLines: 1,
++                overflow: TextOverflow.ellipsis,
++              ),
++            ),
++            ListTile(
++              leading: const Icon(Icons.edit_outlined),
++              title: const Text('编辑名称'),
++              onTap: () => Navigator.pop(ctx, 'rename'),
++            ),
++            if (profile is LocalProfileEntity)
++              ListTile(
++                leading: const Icon(Icons.code_rounded),
++                title: const Text('编辑配置内容'),
++                onTap: () => Navigator.pop(ctx, 'edit'),
++              ),
++            if (profile is RemoteProfileEntity)
++              ListTile(
++                leading: const Icon(Icons.refresh),
++                title: const Text('刷新订阅'),
++                onTap: () => Navigator.pop(ctx, 'refresh'),
++              ),
++            ListTile(
++              leading: Icon(
++                profile.pinned ? Icons.push_pin : Icons.push_pin_outlined,
++              ),
++              title: Text(profile.pinned ? '取消置顶' : '置顶'),
++              onTap: () => Navigator.pop(ctx, 'pin'),
++            ),
++            ListTile(
++              leading: Icon(
++                Icons.delete_outline,
++                color: Theme.of(ctx).colorScheme.error,
++              ),
++              title: const Text('删除配置'),
++              onTap: () => Navigator.pop(ctx, 'remove'),
++            ),
++          ],
++        ),
++      ),
++    );
++    if (!mounted || action == null) return;
++    switch (action) {
++      case 'rename':
++        await _editProfile(profile, raw: false);
++      case 'edit':
++        await _editProfile(profile, raw: true);
++      case 'refresh':
++        if (profile is RemoteProfileEntity) {
++          await _work(() async {
++            (await (await _repo).upsertRemote(profile.url).run()).getOrElse(
++              (f) => throw f,
++            );
++            _toast('订阅已刷新。');
++          }, error: '刷新失败，保留原订阅。');
++        }
++      case 'pin':
++        await _work(() async {
++          (await (await _repo).setPinned(profile.id, !profile.pinned).run())
++              .getOrElse((f) => throw f);
++        });
++      case 'remove':
++        final confirm = await showDialog<bool>(
++          context: context,
++          builder: (ctx) => AlertDialog(
++            title: const Text('删除配置？'),
++            content: Text(
++              profile.active
++                  ? '将删除「${_profileName(profile)}」，并断开正在使用的连接。'
++                  : '将删除「${_profileName(profile)}」。',
++            ),
++            actions: [
++              TextButton(
++                onPressed: () => Navigator.pop(ctx, false),
++                child: const Text('取消'),
++              ),
++              FilledButton(
++                onPressed: () => Navigator.pop(ctx, true),
++                child: const Text('删除'),
++              ),
++            ],
++          ),
++        );
++        if (confirm == true && mounted) {
++          await _work(() async {
++            final repo = await _repo;
++            final live = (await repo.getById(profile.id).run()).getOrElse(
++              (f) => throw f,
++            );
++            if (live == null || !mounted) return;
++            if (live.active)
++              await ref
++                  .read(connectionNotifierProvider.notifier)
++                  .abortConnection();
++            (await repo.deleteById(live.id, live.active).run()).getOrElse(
++              (f) => throw f,
++            );
++            _toast('配置已删除。');
++          });
++        }
++    }
++  }
++
++  Future<void> _editProfile(ProfileEntity profile, {required bool raw}) async {
++    var initial = _profileName(profile);
++    if (raw) {
++      try {
++        initial = (await (await _repo).getRawConfig(profile.id).run())
++            .getOrElse((f) => throw f);
++      } catch (_) {
++        _toast('无法读取本地配置。');
++        return;
++      }
++    }
++    if (!mounted) return;
++    final controller = TextEditingController(text: initial);
++    final value = await showDialog<String>(
++      context: context,
++      builder: (ctx) => AlertDialog(
++        title: Text(raw ? '编辑配置内容' : '编辑配置名称'),
++        content: SizedBox(
++          width: 440,
++          child: TextField(
++            controller: controller,
++            minLines: raw ? 5 : 1,
++            maxLines: raw ? 12 : 1,
++            maxLength: raw ? null : 80,
++            autocorrect: !raw,
++            enableSuggestions: !raw,
++            decoration: InputDecoration(labelText: raw ? '本地配置' : '配置名称'),
++          ),
++        ),
++        actions: [
++          TextButton(
++            onPressed: () => Navigator.pop(ctx),
++            child: const Text('取消'),
++          ),
++          FilledButton(
++            onPressed: () => Navigator.pop(ctx, controller.text),
++            child: const Text('保存'),
++          ),
++        ],
++      ),
++    );
++    unawaited(
++      Future<void>.delayed(
++        const Duration(milliseconds: 350),
++        controller.dispose,
++      ),
++    );
++    if (!mounted || value == null || value == initial) return;
++    if (value.trim().isEmpty ||
++        (raw && utf8.encode(value).length > _maxProfileBytes)) {
++      _toast(raw ? '配置不能为空，且不可超过 8 MB。' : '配置名称不能为空。');
++      return;
++    }
++    await _work(() async {
++      final repo = await _repo;
++      if (raw) {
++        (await repo.offlineUpdate(profile, value).run()).getOrElse(
++          (f) => throw f,
++        );
++      } else {
++        final overrides = (profile.userOverride ?? const UserOverride())
++            .copyWith(name: value.trim());
++        (await repo.setUserOverride(profile.id, overrides).run()).getOrElse(
++          (f) => throw f,
++        );
++      }
++      _toast('配置已保存。');
++    }, error: '保存失败，原配置未更新。');
++  }
++
++  Widget _siteLights(SiteProbe? result) {
++    final lit = siteLatencyLights(result?.milliseconds);
++    final light = switch (lit) {
++      3 => const Color(0xff56df92),
++      2 => const Color(0xffffce54),
++      1 => const Color(0xffff675f),
++      _ => const Color(0xff465352),
++    };
++    return ExcludeSemantics(
++      child: Row(
++        mainAxisSize: MainAxisSize.min,
++        children: [
++          for (var i = 0; i < 3; i++)
++            Container(
++              margin: const EdgeInsets.only(left: 3),
++              width: 7,
++              height: 7,
++              decoration: BoxDecoration(
++                shape: BoxShape.circle,
++                color: i < lit ? light : const Color(0xff465352),
++              ),
++            ),
++        ],
++      ),
++    );
++  }
++
 +  Widget _siteLatencySection({required bool connected}) => Padding(
 +    padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
 +    child: Column(
@@ -1791,9 +2055,17 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +                    child: Column(
 +                      crossAxisAlignment: CrossAxisAlignment.start,
 +                      children: [
-+                        Text(
-+                          site.$1,
-+                          style: Theme.of(context).textTheme.labelLarge,
++                        Row(
++                          children: [
++                            Expanded(
++                              child: Text(
++                                site.$1,
++                                style: Theme.of(context).textTheme.labelLarge,
++                                overflow: TextOverflow.ellipsis,
++                              ),
++                            ),
++                            _siteLights(_siteResults[site.$1]),
++                          ],
 +                        ),
 +                        const SizedBox(height: 2),
 +                        Text(
@@ -2020,46 +2292,29 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +                                  leading: const Icon(Icons.layers_outlined),
 +                                  title: const Text('当前配置'),
 +                                  subtitle: Text(
-+                                    active?.name ?? '未选中',
++                                    active == null
++                                        ? '未选中'
++                                        : _profileName(active),
 +                                    overflow: TextOverflow.ellipsis,
 +                                  ),
 +                                  trailing: const Icon(
 +                                    Icons.swap_horiz_rounded,
 +                                  ),
-+                                  onTap: () async {
-+                                    final id =
-+                                        await showModalBottomSheet<String>(
-+                                          context: context,
-+                                          showDragHandle: true,
-+                                          builder: (ctx) => SafeArea(
-+                                            child: ListView(
-+                                              shrinkWrap: true,
-+                                              children: [
-+                                                for (final p in profiles)
-+                                                  ListTile(
-+                                                    title: Text(
-+                                                      p.name,
-+                                                      maxLines: 1,
-+                                                    ),
-+                                                    selected:
-+                                                        p.id == active?.id,
-+                                                    onTap: () => Navigator.pop(
-+                                                      ctx,
-+                                                      p.id,
-+                                                    ),
-+                                                  ),
-+                                              ],
-+                                            ),
-+                                          ),
-+                                        );
-+                                    if (id != null)
-+                                      await _work(() async {
-+                                        (await (await _repo)
-+                                                .setAsActive(id)
-+                                                .run())
-+                                            .getOrElse((f) => throw f);
-+                                      });
-+                                  },
++                                  onTap: _busy
++                                      ? null
++                                      : () => _chooseProfile(profiles, active),
++                                  onLongPress: _busy
++                                      ? null
++                                      : () async {
++                                          if (active == null) {
++                                            await _chooseProfile(
++                                              profiles,
++                                              active,
++                                            );
++                                          } else {
++                                            await _manageProfile(active);
++                                          }
++                                        },
 +                                ),
 +                              if (proxies.isNotEmpty)
 +                                ListTile(
@@ -3701,7 +3956,7 @@ diff -ruN a/test/epmc_speed_endpoint_checks.dart b/test/epmc_speed_endpoint_chec
 diff -ruN a/lib/epmc/site_latency.dart b/lib/epmc/site_latency.dart
 --- /dev/null
 +++ b/lib/epmc/site_latency.dart
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,68 @@
 +import 'dart:async';
 +import 'dart:io';
 +
@@ -3713,6 +3968,12 @@ diff -ruN a/lib/epmc/site_latency.dart b/lib/epmc/site_latency.dart
 +  ('GitHub', 'https://github.com/'),
 +  ('ChatGPT', 'https://chatgpt.com/'),
 +];
++
++int siteLatencyLights(int? milliseconds) {
++  if (milliseconds == null || milliseconds < 0) return 0;
++  if (milliseconds <= 150) return 3;
++  return milliseconds <= 350 ? 2 : 1;
++}
 +
 +enum SiteProbeState { responded, limited, timedOut, unreachable }
 +
@@ -3767,10 +4028,22 @@ diff -ruN a/lib/epmc/site_latency.dart b/lib/epmc/site_latency.dart
 diff -ruN a/test/epmc_site_latency_checks.dart b/test/epmc_site_latency_checks.dart
 --- /dev/null
 +++ b/test/epmc_site_latency_checks.dart
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,32 @@
 +import '../lib/epmc/site_latency.dart';
 +
 +Future<void> main() async {
++  for (final (ms, expected) in <(int?, int)>[
++    (null, 0),
++    (-1, 0),
++    (145, 3),
++    (150, 3),
++    (151, 2),
++    (350, 2),
++    (351, 1),
++  ]) {
++    if (siteLatencyLights(ms) != expected)
++      throw StateError('Wrong lights for $ms');
++  }
 +  final names = epmcLatencySites.map((s) => s.$1).join(',');
 +  if (names != 'Google,YouTube,X,Facebook,GitHub,ChatGPT') {
 +    throw StateError('Wrong site list');
