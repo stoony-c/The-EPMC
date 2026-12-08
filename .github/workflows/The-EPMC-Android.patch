@@ -2336,19 +2336,6 @@ diff -ruN a/lib/features/route_rules/notifier/rules_notifier.dart b/lib/features
        return false;
      }
    }
-diff -ruN a/pubspec.yaml b/pubspec.yaml
---- a/pubspec.yaml
-+++ b/pubspec.yaml
-@@ -176,9 +176,6 @@
-     - assets/images/tray_icon_connected_dark.png
-     - assets/images/tray_icon_disconnected.ico
-     - assets/images/tray_icon_disconnected.png
--    - assets/images/connect_norouz.PNG
--    - assets/images/disconnect_norouz.PNG
--    - assets/images/world_map.png
-     - assets/images/source/ic_launcher_border.png
- 
-   fonts:
 diff -ruN a/test/epmc_brick_wall_test.dart b/test/epmc_brick_wall_test.dart
 --- /dev/null
 +++ b/test/epmc_brick_wall_test.dart
