@@ -1,0 +1,804 @@
+diff -ruN upstream-clean/hiddify-app-5.9.15/.github/workflows/vps-android.yml hiddify-app-5.9.15/.github/workflows/vps-android.yml
+--- upstream-clean/hiddify-app-5.9.15/.github/workflows/vps-android.yml	1969-12-31 16:00:00.000000000 -0800
++++ hiddify-app-5.9.15/.github/workflows/vps-android.yml	2026-12-07 20:50:45.493324349 -0800
+@@ -0,0 +1,51 @@
++name: The EPMC Android build
++on:
++  workflow_dispatch:
++permissions:
++  contents: read
++jobs:
++  android:
++    runs-on: ubuntu-latest
++    timeout-minutes: 65
++    env:
++      CHANNEL: prod
++    steps:
++      - uses: actions/checkout@v6
++      - uses: actions/setup-java@v5
++        with:
++          distribution: zulu
++          java-version: 17
++      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
++        with:
++          packages: platform-tools
++      - uses: ./.github/actions/setup-flutter
++        with:
++          platform: android-apk
++      - name: Install signing key if configured
++        env:
++          STORE_B64: ${{ secrets.VPS_ANDROID_KEYSTORE_BASE64 }}
++          STORE_PASSWORD: ${{ secrets.VPS_ANDROID_STORE_PASSWORD }}
++          KEY_PASSWORD: ${{ secrets.VPS_ANDROID_KEY_PASSWORD }}
++          KEY_ALIAS: ${{ secrets.VPS_ANDROID_KEY_ALIAS }}
++        run: |
++          set -euo pipefail
++          if [ -n "$STORE_B64" ]; then
++            umask 077
++            printf '%s' "$STORE_B64" | base64 --decode > "$RUNNER_TEMP/vps.jks"
++            printf 'storeFile=%s\nstorePassword=%s\nkeyPassword=%s\nkeyAlias=%s\n' \
++              "$RUNNER_TEMP/vps.jks" "$STORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
++          fi
++      - name: Build APK
++        run: |
++          flutter build apk --release -t lib/main_prod.dart \
++            --build-name 2.0.0 --build-number "$((1000 + GITHUB_RUN_NUMBER))" \
++            --dart-define="VPS_RELEASE_REPOSITORY=$GITHUB_REPOSITORY"
++          mkdir -p out
++          cp build/app/outputs/flutter-apk/app-release.apk out/The-EPMC-Android.apk
++      - uses: actions/upload-artifact@v7
++        with:
++          name: The-EPMC-Android
++          path: out/The-EPMC-Android.apk
++      - name: Remove temporary signing inputs
++        if: always()
++        run: rm -f "$RUNNER_TEMP/vps.jks" android/key.properties
+diff -ruN upstream-clean/hiddify-app-5.9.15/README.md hiddify-app-5.9.15/README.md
+--- upstream-clean/hiddify-app-5.9.15/README.md	2026-11-18 16:43:20.000000000 -0800
++++ hiddify-app-5.9.15/README.md	2026-12-07 20:50:45.491728250 -0800
+@@ -1,3 +1,4 @@
++> **The EPMC derivative:** Android VPS panel integration and attribution are documented in [VPS-PANEL.md](VPS-PANEL.md).
+ <div dir="ltr" align=center>
+ 
+ [**فارسی 🇮🇷**](README_fa.md) / [**Русский 🇷🇺**](README_ru.md) / [**简体中文 🇨🇳**](README_cn.md) / [**日本語 🇯🇵**](README_ja.md) / [**Português-BR 🇧🇷**](README_br.md)
+diff -ruN upstream-clean/hiddify-app-5.9.15/VPS-PANEL.md hiddify-app-5.9.15/VPS-PANEL.md
+--- upstream-clean/hiddify-app-5.9.15/VPS-PANEL.md	1969-12-31 16:00:00.000000000 -0800
++++ hiddify-app-5.9.15/VPS-PANEL.md	2026-12-07 21:06:12.900098161 -0800
+@@ -0,0 +1,22 @@
++# The EPMC（Android）
++ 
++This derivative is based on [Hiddify App v5.9.15](https://github.com/hiddify/hiddify-app/tree/v5.9.15), developed by the Hiddify project and contributors, under its [Hiddify Extended GNU GPL v3](LICENSE.md). It is not an official Hiddify release.
++ 
++The Android launcher greets the user on first launch with **3X 管理后台** and **VPN**. Later launches show the upstream Android VPN client inside the same application. The movable gear on the VPN screen opens the 3X panel. The two sections are not separate apps. The derivative does not replace the upstream VPN service or proxy engine. Android still requests system VPN consent, as appropriate. Changes from upstream: Android launcher identity, native panel activity and endpoint validation, panel UI resources, and a dedicated Android build. This project targets the Android client only, not desktop/iOS platform features.
++ 
++### Private configuration
++ 
++No real panel URL, credentials, subscription, or signing key belongs in this repository. On first use of 3X, enter the HTTPS clients-page address and username/password on the device in a dismissible binding dialog. Auto-login data is Keystore-encrypted and bound to that configured endpoint; changes clear old panel credentials. The WebView never bypasses TLS certificate validation. The proxy profile is added in the upstream client interface. Do not include private configurations in issues or logs.
++ 
++### Build and verification
++ 
++The dedicated workflow uses the upstream pinned Flutter version and Android core. Signed releases require repository Actions secrets controlled by the maintainer. A compatible upgrade of an existing panel-only APK needs the same app ID, signing certificate, and a higher version code. Never commit any signing file or credentials.
++ 
++The panel classes were checked through Java/API 35 compilation with a stub for the upstream Android activity; isolated HTTPS-route and floating-button tests are in vps-tests. A full Android build and a device smoke test remain separate verification steps.
++
++### Included Android proxy functions and smoke test
++ 
++- **VPN**: use the + button to import a VLESS/VMess/Trojan/Shadowsocks link, a subscription, or a compatible Clash/mihomo YAML profile, by QR, clipboard/link, or file.
++- **VPN → 设置 → 路由**: add a rule or import a rules backup in the upstream JSON format. Clash YAML is supported as a proxy profile; it is not the same as a standalone rule backup. Choose Bypass or Proxy only with the installed-app list in VPN mode.
++- **VPN → 节点**: the upstream lightning action tests latency, and the speedometer opens the upload/download test; throughput uses data and is not automatically started.
++- Before release, verify Android permission flow, connection/disconnect, one import by each method, a route-rule backup, a bypass app and a proxied app, and successful latency and throughput tests on a user-controlled node. A tested panel-only APK is not a substitute for these checks.
+diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/build.gradle hiddify-app-5.9.15/android/app/build.gradle
+--- upstream-clean/hiddify-app-5.9.15/android/app/build.gradle	2026-11-18 16:43:20.000000000 -0800
++++ hiddify-app-5.9.15/android/app/build.gradle	2026-12-07 20:39:40.853043804 -0800
+@@ -78,7 +78,7 @@
+     }
+ 
+     defaultConfig {
+-        applicationId "app.hiddify.com"
++        applicationId "com.panel.mobile"
+         minSdkVersion flutter.minSdkVersion
+         targetSdkVersion 36
+         versionCode flutterVersionCode.toInteger()
+diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/AndroidManifest.xml hiddify-app-5.9.15/android/app/src/main/AndroidManifest.xml
+--- upstream-clean/hiddify-app-5.9.15/android/app/src/main/AndroidManifest.xml	2026-11-18 16:43:20.000000000 -0800
++++ hiddify-app-5.9.15/android/app/src/main/AndroidManifest.xml	2026-12-07 21:06:12.898788958 -0800
+@@ -30,9 +30,9 @@
+     <application
+         android:name=".Application"
+         android:banner="@mipmap/ic_banner"
+-        android:icon="@mipmap/ic_launcher"
+-        android:label="Hiddify"
+-        android:roundIcon="@mipmap/ic_launcher_round"
++        android:icon="@drawable/ic_vps_panel"
++        android:label="The EPMC"
++        android:roundIcon="@drawable/ic_vps_panel"
+         android:networkSecurityConfig="@xml/network_security_config"
+         android:fullBackupContent="@xml/backup_rules"
+         android:dataExtractionRules="@xml/data_extraction_rules"
+@@ -57,6 +57,17 @@
+             android:name="android.app.shortcuts"
+             android:resource="@xml/shortcuts" />
+ 
++        <activity android:name=".PanelActivity" android:exported="false"
++            android:theme="@style/VpsPanelTheme" android:configChanges="orientation|screenSize|keyboardHidden"
++            android:windowSoftInputMode="adjustResize" />
++
++        <activity android:name=".WelcomeActivity" android:exported="true" android:theme="@style/VpsPanelTheme">
++            <intent-filter>
++                <action android:name="android.intent.action.MAIN" />
++                <category android:name="android.intent.category.LAUNCHER" />
++            </intent-filter>
++        </activity>
++
+         <activity
+             android:name=".MainActivity"
+             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+@@ -75,10 +86,7 @@
+                 android:name="io.flutter.embedding.android.NormalTheme"
+                 android:resource="@style/NormalTheme" />
+ 
+-            <intent-filter>
+-                <action android:name="android.intent.action.MAIN" />
+-                <category android:name="android.intent.category.LAUNCHER" />
+-            </intent-filter>
++
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/EpmcViews.java hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/EpmcViews.java
+--- upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/EpmcViews.java	1969-12-31 16:00:00.000000000 -0800
++++ hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/EpmcViews.java	2026-12-07 21:06:12.856748308 -0800
+@@ -0,0 +1,44 @@
++package com.hiddify.hiddify;
++
++import android.content.Context;
++import android.graphics.Color;
++import android.graphics.Typeface;
++import android.graphics.drawable.GradientDrawable;
++import android.view.Gravity;
++import android.view.View;
++import android.widget.*;
++
++final class EpmcViews {
++    static final int INK=0xFF18263B, MUTED=0xFF53667F, BLUE=0xFF184CA0, PAPER=0xFFF3F7FE;
++    static int dp(Context c,float x){return Math.round(x*c.getResources().getDisplayMetrics().density);}
++    static TextView label(Context c,String s,float size,int color){
++        TextView t=new TextView(c);t.setText(s);t.setTextSize(size);t.setTextColor(color);return t;
++    }
++    static GradientDrawable rounded(Context c,int fill,int stroke,int radius){
++        GradientDrawable bg=new GradientDrawable();bg.setColor(fill);bg.setCornerRadius(dp(c,radius));
++        if(stroke!=0)bg.setStroke(dp(c,1),stroke);return bg;
++    }
++    static View cardHeading(Context c,String title,Runnable close){
++        LinearLayout h=new LinearLayout(c);h.setGravity(Gravity.CENTER_VERTICAL);
++        TextView t=label(c,title,21,INK);t.setTypeface(null,Typeface.BOLD);
++        h.addView(t,new LinearLayout.LayoutParams(0,dp(c,52),1));
++        TextView x=label(c,"×",27,0xFFB42318);x.setGravity(Gravity.CENTER);
++        x.setBackground(rounded(c,0xFFFFF1F0,0,24));x.setContentDescription("关闭");
++        x.setOnClickListener(v->close.run());h.addView(x,new LinearLayout.LayoutParams(dp(c,48),dp(c,48)));
++        return h;
++    }
++    static View routeCard(Context c,String no,String title,String detail,boolean main,Runnable action){
++        LinearLayout outer=new LinearLayout(c);outer.setGravity(Gravity.CENTER_VERTICAL);
++        outer.setPadding(dp(c,18),dp(c,14),dp(c,16),dp(c,14));
++        outer.setBackground(rounded(c,main?BLUE:Color.WHITE,main?0:0xFFD9E4F3,20));
++        TextView idx=label(c,no,14,main?0xFFEAF2FF:BLUE);
++        idx.setTypeface(null,Typeface.BOLD);outer.addView(idx,new LinearLayout.LayoutParams(dp(c,42),-2));
++        LinearLayout copy=new LinearLayout(c);copy.setOrientation(LinearLayout.VERTICAL);
++        TextView name=label(c,title,20,main?Color.WHITE:INK);name.setTypeface(null,Typeface.BOLD);copy.addView(name);
++        TextView desc=label(c,detail,13,main?0xFFEBF3FF:MUTED);desc.setPadding(0,dp(c,5),0,0);copy.addView(desc);
++        outer.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
++        TextView chevron=label(c,"›",26,main?Color.WHITE:BLUE);outer.addView(chevron);
++        outer.setFocusable(true);outer.setContentDescription(title);outer.setOnClickListener(v->action.run());
++        return outer;
++    }
++}
+diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/FloatGear.java hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/FloatGear.java
+--- upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/FloatGear.java	1969-12-31 16:00:00.000000000 -0800
++++ hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/FloatGear.java	2026-12-07 21:06:12.860621561 -0800
+@@ -0,0 +1,69 @@
++package com.hiddify.hiddify;
++import android.app.Activity;
++import android.content.SharedPreferences;
++import android.content.res.ColorStateList;
++import android.graphics.drawable.GradientDrawable;
++import android.graphics.drawable.RippleDrawable;
++import android.view.*;
++import android.widget.*;
++final class FloatGear {
++    static void attach(Activity context, FrameLayout surface, java.util.function.Consumer<View> action){
++        SharedPreferences ui=context.getSharedPreferences("the_epmc_interface",Activity.MODE_PRIVATE);
++        ImageButton button=new ImageButton(context,null,android.R.attr.borderlessButtonStyle);
++        button.setImageResource(R.drawable.ic_vps_settings);
++        button.setScaleType(ImageView.ScaleType.CENTER);
++        button.setContentDescription("设置，拖动可移动");
++        button.setMinimumWidth(0);
++        button.setMinimumHeight(0);
++        button.setPadding(0,0,0,0);
++        GradientDrawable pill=new GradientDrawable();
++        pill.setColor(0xFDFBFCFF);pill.setShape(GradientDrawable.OVAL);pill.setStroke(EpmcViews.dp(context,1),0xFFDDE6F2);
++        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x24285380),pill,null));
++        button.setElevation(EpmcViews.dp(context,7));
++        button.setOnClickListener(action::accept);
++        surface.addView(button,new FrameLayout.LayoutParams(EpmcViews.dp(context,52),EpmcViews.dp(context,52),Gravity.TOP|Gravity.LEFT));
++        FloatingPosition position=new FloatingPosition(ui.getFloat("setting_x",1f),ui.getFloat("setting_y",0.86f));
++        final int margin=EpmcViews.dp(context,10),slop=ViewConfiguration.get(context).getScaledTouchSlop();
++        Runnable place=()->{
++            button.setTranslationX(position.x(surface.getWidth(),button.getWidth(),margin));
++            button.setTranslationY(position.y(surface.getHeight(),button.getHeight(),margin));
++        };
++        surface.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->place.run());
++        button.setOnTouchListener(new View.OnTouchListener(){
++            float downX,downY,startX,startY;
++            boolean dragging,cancelled;
++            @Override public boolean onTouch(View view,MotionEvent event){
++                switch(event.getActionMasked()){
++                    case MotionEvent.ACTION_DOWN:
++                        downX=event.getRawX();downY=event.getRawY();
++                        startX=button.getTranslationX();startY=button.getTranslationY();
++                        dragging=false;cancelled=false;button.setPressed(true);return true;
++                    case MotionEvent.ACTION_POINTER_DOWN:
++                        cancelled=true;button.setPressed(false);return true;
++                    case MotionEvent.ACTION_MOVE:
++                    case MotionEvent.ACTION_UP:
++                        if(!cancelled){
++                            float dx=event.getRawX()-downX,dy=event.getRawY()-downY;
++                            if(!dragging&&FloatingPosition.isDrag(dx,dy,slop)){
++                                dragging=true;button.setPressed(false);
++                            }
++                            if(dragging){
++                                position.move(startX+dx,startY+dy,surface.getWidth(),surface.getHeight(),
++                                    button.getWidth(),button.getHeight(),margin);
++                                place.run();
++                            }
++                            if(event.getActionMasked()==MotionEvent.ACTION_UP){
++                                button.setPressed(false);
++                                if(dragging)ui.edit().putFloat("setting_x",position.fx).putFloat("setting_y",position.fy).apply();
++                                else button.performClick();
++                            }
++                        }
++                        return true;
++                    case MotionEvent.ACTION_CANCEL:
++                        cancelled=true;button.setPressed(false);return true;
++                    default:return true;
++                }
++            }
++        });
++    }
++}
+diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/FloatingPosition.java hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/FloatingPosition.java
+--- upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/FloatingPosition.java	1969-12-31 16:00:00.000000000 -0800
++++ hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/FloatingPosition.java	2026-12-07 20:39:40.831855519 -0800
+@@ -0,0 +1,39 @@
++package com.hiddify.hiddify;
++
++final class FloatingPosition {
++    float fx, fy;
++    FloatingPosition(float x, float y) {
++        fx = fraction(x, 1f); fy = fraction(y, .86f);
++    }
++
++    private static float fraction(float n, float fallback) {
++        return Float.isNaN(n) ? fallback : Math.max(0f, Math.min(1f, n));
++    }
++
++    private static float inset(int size, int button, int margin) {
++        return Math.max(0f, Math.min(margin, (size - button) / 2f));
++    }
++
++    private static float span(int size, int button, float inset) {
++        return Math.max(0f, size - button - 2f * inset);
++    }
++
++    private static float translate(float axis, int size, int button, int margin) {
++        float border = inset(size, button, margin);
++        return border + axis * span(size, button, border);
++    }
++
++    float x(int width, int button, int margin) { return translate(fx, width, button, margin); }
++    float y(int height, int button, int margin) { return translate(fy, height, button, margin); }
++
++    void move(float px, float py, int width, int height, int buttonWidth, int buttonHeight, int margin) {
++        float bx = inset(width, buttonWidth, margin), by = inset(height, buttonHeight, margin);
++        float sx = span(width, buttonWidth, bx), sy = span(height, buttonHeight, by);
++        if (sx > 0) fx = fraction((px - bx) / sx, fx);
++        if (sy > 0) fy = fraction((py - by) / sy, fy);
++    }
++
++    static boolean isDrag(float dx, float dy, int slop) {
++        return dx * dx + dy * dy > (float) slop * slop;
++    }
++}
+diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java
+--- upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java	1969-12-31 16:00:00.000000000 -0800
++++ hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java	2026-12-07 21:06:12.852741999 -0800
+@@ -0,0 +1,258 @@
++package com.hiddify.hiddify;
++
++import android.app.Activity;
++import android.content.Intent;
++import android.app.AlertDialog;
++import android.graphics.drawable.GradientDrawable;
++import android.graphics.drawable.RippleDrawable;
++import android.content.res.ColorStateList;
++import android.net.Uri;
++import android.net.http.SslError;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.security.keystore.KeyGenParameterSpec;
++import android.security.keystore.KeyProperties;
++import android.text.InputType;
++import android.util.Base64;
++import android.view.Gravity;
++import android.view.MotionEvent;
++import android.view.ViewConfiguration;
++import android.view.View;
++import android.webkit.CookieManager;
++import android.webkit.SslErrorHandler;
++import android.webkit.WebChromeClient;
++import android.webkit.WebResourceError;
++import android.webkit.WebResourceRequest;
++import android.webkit.WebSettings;
++import android.webkit.WebView;
++import android.webkit.WebViewClient;
++import android.content.SharedPreferences;
++import android.widget.*;
++import java.nio.charset.StandardCharsets;
++import java.security.KeyStore;
++import javax.crypto.Cipher;
++import javax.crypto.KeyGenerator;
++import javax.crypto.SecretKey;
++import javax.crypto.spec.GCMParameterSpec;
++import org.json.JSONObject;
++
++public final class PanelActivity extends Activity {
++    private PanelEndpoint endpoint;
++    private AlertDialog bindingDialog;
++    private static final String KEY = "integrated-panel-login-v1";
++    
++    private WebView web;
++    private TextView error;
++    private ProgressBar progress;
++    private final Handler handler = new Handler(Looper.getMainLooper());
++    private int pageGeneration;
++    private boolean failed, attempted, dialogShown;
++    private static final String MOBILE_JS =
++        "(()=>{if(location.origin!==ORIGIN)return;" +
++        "let m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';document.head.append(m);}" +
++        "m.content='width=device-width,initial-scale=1,viewport-fit=cover';" +
++        "if(!document.getElementById('panel-mobile-css')){const s=document.createElement('style');s.id='panel-mobile-css';" +
++        "s.textContent='@media(max-width:720px){html,body{max-width:100%;}img,svg,video{max-width:100%;} input:not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px!important;max-width:100%;box-sizing:border-box;} .ant-table-wrapper,.table-responsive,.el-table,.v-data-table{max-width:100%;overflow-x:auto;} form{max-width:100%;box-sizing:border-box;} }';document.head.append(s);}})();";
++    private static final String PICK_FORM =
++        "const vis=e=>e&&!e.disabled&&!e.readOnly&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';" +
++        "const pw=[...document.querySelectorAll('input[type=password]')].filter(vis);if(pw.length!==1)return 'no-form';const pass=pw[0];" +
++        "const f=pass.form||pass.closest('form');const box=f||pass.closest('.login-form,.login-box,.ant-card,.el-card')||document;" +
++        "const fields=[...box.querySelectorAll('input')].filter(e=>vis(e)&&e!==pass&&['text','email','tel'].includes(e.type));" +
++        "const weight=e=>/user|account|login|email|用户名|账号|用戶名/i.test([e.name,e.id,e.placeholder,e.autocomplete,e.getAttribute('aria-label')].join(' '));" +
++        "const preferred=fields.filter(weight);const user=preferred.length===1?preferred[0]:fields.length===1?fields[0]:null;if(!user)return 'ambiguous';" +
++        "if(f){const action=new URL(f.getAttribute('action')||location.href,location.href);if(action.origin!==location.origin)return 'blocked';}" +
++        "const btns=[...box.querySelectorAll('button,input[type=submit],[role=button]')].filter(vis);" +
++        "const matches=btns.filter(e=>['log in','login','sign in','signin','登录','登入','登錄','登陆'].includes((e.innerText||e.value||'').trim().toLowerCase().replace(/ +/g,' ')));" +
++        "const submit=btns.filter(e=>e.type==='submit');const btn=matches.length===1?matches[0]:submit.length===1&&f&&submit[0].form===f?submit[0]:null;" +
++        "if(!btn)return 'ambiguous';if(btn.hasAttribute('formaction')&&new URL(btn.getAttribute('formaction'),location.href).origin!==location.origin)return 'blocked';" +
++        "return fill(user,pass,btn,f);";
++
++    private int dp(float x){return Math.round(x*getResources().getDisplayMetrics().density);}
++    private boolean allowed(Uri uri){
++        return endpoint!=null && uri!=null && endpoint.allows(uri.toString());
++    }
++    private boolean loginPage(Uri uri){
++        return endpoint!=null && uri!=null && endpoint.isLogin(uri.toString());
++    }
++    @Override public void onCreate(Bundle state){
++        super.onCreate(state);
++        endpoint=PanelEndpoint.parse(settings().getString("endpoint", ""));
++        FrameLayout root=new FrameLayout(this);
++        root.setBackgroundColor(0xFFF5F8FC);
++        root.setOnApplyWindowInsetsListener((v,in)->{
++            v.setPadding(in.getSystemWindowInsetLeft(),in.getSystemWindowInsetTop(),in.getSystemWindowInsetRight(),in.getSystemWindowInsetBottom());
++            return in;
++        });
++        FrameLayout surface=new FrameLayout(this);
++        root.addView(surface,new FrameLayout.LayoutParams(-1,-1));
++        LinearLayout content=new LinearLayout(this);
++        content.setOrientation(LinearLayout.VERTICAL);
++        surface.addView(content,new FrameLayout.LayoutParams(-1,-1));
++        error=new TextView(this);error.setTextColor(0xFF8D2218);error.setPadding(dp(14),dp(12),dp(14),dp(12));error.setVisibility(View.GONE);
++        content.addView(error,new LinearLayout.LayoutParams(-1,-2));
++        web=new WebView(this);web.setBackgroundColor(0xFFFFFFFF);
++        content.addView(web,new LinearLayout.LayoutParams(-1,0,1));
++        progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
++        surface.addView(progress,new FrameLayout.LayoutParams(-1,dp(3),Gravity.TOP));
++        FloatGear.attach(this,surface,this::showMenu);
++        setContentView(root);
++        root.requestApplyInsets();
++        WebView.setWebContentsDebuggingEnabled(false);
++        WebSettings ws=web.getSettings();ws.setJavaScriptEnabled(true);ws.setDomStorageEnabled(true);
++        ws.setAllowFileAccess(false);ws.setAllowContentAccess(false);ws.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
++        ws.setSupportMultipleWindows(false);ws.setJavaScriptCanOpenWindowsAutomatically(false);ws.setSafeBrowsingEnabled(true);
++        ws.setSupportZoom(true);ws.setBuiltInZoomControls(true);ws.setDisplayZoomControls(false);ws.setUseWideViewPort(true);ws.setLoadWithOverviewMode(true);
++        CookieManager.getInstance().setAcceptCookie(true);CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
++        web.setWebChromeClient(new WebChromeClient(){@Override public void onProgressChanged(WebView v,int n){progress.setProgress(n);progress.setVisibility(n<100&&!failed?View.VISIBLE:View.GONE);}});
++        web.setWebViewClient(new WebViewClient(){
++            @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return !allowed(r.getUrl());}
++            @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){
++                pageGeneration++;failed=false;
++                if(!allowed(Uri.parse(url))){v.stopLoading();fail("已阻止离开指定面板。");}else error.setVisibility(View.GONE);
++            }
++            @Override public void onReceivedSslError(WebView v,SslErrorHandler h,SslError e){
++                h.cancel();fail("证书校验失败，未向该页面发送登录信息。请使用与地址匹配、受信任的 HTTPS 证书。");
++            }
++            @Override public void onReceivedError(WebView v,WebResourceRequest r,WebResourceError e){
++                if(r.isForMainFrame())fail("无法打开面板。请检查网络、服务器和证书，再从「设置」重试。");
++            }
++            @Override public void onPageFinished(WebView v,String url){
++                if(failed||!allowed(Uri.parse(url)))return;
++                CookieManager.getInstance().flush();
++                v.evaluateJavascript("(()=>{const ORIGIN="+JSONObject.quote(endpoint.origin)+";"+MOBILE_JS+"})();",null);
++                if(loginPage(Uri.parse(url))) pollLogin(pageGeneration,14);
++            }
++        });
++        if(endpoint==null){error.setText("请在「设置」中填写 VPS 面板地址。");error.setVisibility(View.VISIBLE);progress.setVisibility(View.GONE);if(state==null)configureEndpoint();}
++        else open();
++    }
++    private void fail(String msg){failed=true;pageGeneration++;error.setText(msg);error.setVisibility(View.VISIBLE);progress.setVisibility(View.GONE);}
++    private void open(){if(endpoint==null){configureEndpoint();return;}attempted=false;failed=false;error.setVisibility(View.GONE);web.loadUrl(endpoint.home);}
++    private String script(String filler){
++        return "(()=>{if(window!==window.top||location.origin!=="+JSONObject.quote(endpoint.origin)+
++          "||!"+JSONObject.quote(endpoint.loginPaths())+".split('|').includes(location.pathname))return 'blocked';const fill="+filler+";"+PICK_FORM+"})()";
++    }
++    private void pollLogin(int generation,int remaining){
++        if(failed||attempted||generation!=pageGeneration||remaining<=0||web.getUrl()==null||!loginPage(Uri.parse(web.getUrl())))return;
++        web.evaluateJavascript(script("()=> 'ready'"),value->{
++            if(failed||attempted||generation!=pageGeneration||isFinishing())return;
++            if(!"\"ready\"".equals(value)){handler.postDelayed(()->pollLogin(generation,remaining-1),350);return;}
++            String[] auth=loadLogin();
++            if(auth==null){if(!dialogShown){dialogShown=true;configure(false);}return;}
++            attempted=true;
++            String filler="(u,p,b,f)=>{if(u.value||p.value)return 'already-filled';const put=(e,v)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,v);e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));};put(u,"+
++                JSONObject.quote(auth[0])+");put(p,"+JSONObject.quote(auth[1])+");"+
++                "setTimeout(()=>{if(location.origin==="+JSONObject.quote(endpoint.origin)+"&&b.isConnected&&!b.disabled)b.click();},140);return 'submitted';}";
++            web.evaluateJavascript(script(filler),null);
++        });
++    }
++    private void showMenu(View anchor){
++        PopupMenu menu=new PopupMenu(this,anchor);
++        menu.getMenu().add(0,4,1,"切换到 VPN");
++        menu.getMenu().add(0,5,3,"设置面板地址");
++        menu.getMenu().add(0,1,4,"打开客户端列表");
++        menu.getMenu().add(0,2,5,"设置自动登录");
++        menu.getMenu().add(0,3,6,"清除面板登录信息");
++        menu.setOnMenuItemClickListener(item->{switch(item.getItemId()){
++            case 4:openMain();break;
++            case 5:configureEndpoint();break;
++            case 1:open();break;
++            case 2:if(endpoint==null)configureEndpoint();else configure(true);break;
++            case 3:new AlertDialog.Builder(this).setTitle("清除本机面板登录信息？")
++                .setMessage("只清除此应用中的面板密码和网页会话，不修改服务器账号或代理配置。")
++                .setPositiveButton("清除",(d,v)->{
++                    clearLogin();
++                    CookieManager.getInstance().removeAllCookies(ok->{CookieManager.getInstance().flush();dialogShown=true;open();});
++                }).setNegativeButton("取消",null).show();break;
++        }return true;});menu.show();
++    }
++    private void openMain(){
++        Intent i=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP)
++            .putExtra("show_vpn",true);
++        startActivity(i);finish();
++    }
++    private SharedPreferences settings(){return getSharedPreferences("vps_panel_endpoint",MODE_PRIVATE);}
++    private void clearLogin(){
++        prefs().edit().clear().commit();
++        try{KeyStore k=KeyStore.getInstance("AndroidKeyStore");k.load(null);k.deleteEntry(KEY);}catch(Exception ignored){}
++    }
++    private void configureEndpoint(){
++        LinearLayout f=new LinearLayout(this);f.setOrientation(LinearLayout.VERTICAL);f.setPadding(dp(22),dp(8),dp(22),dp(14));
++        f.addView(EpmcViews.cardHeading(this,"绑定 3X 管理后台",()->{
++            if(bindingDialog!=null)bindingDialog.dismiss();
++        }));
++        TextView help=EpmcViews.label(this,"地址和登录资料只保存在这台手机。后台必须使用可信的 HTTPS 证书。",13,0xFF57677E);
++        help.setPadding(0,dp(4),0,dp(14));f.addView(help);
++        EditText address=new EditText(this); address.setSingleLine();address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
++        address.setHint("https://你的地址/…/panel/clients");if(endpoint!=null)address.setText(endpoint.home);f.addView(address);
++        EditText user=new EditText(this);user.setSingleLine();user.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);user.setHint("3X 用户名");f.addView(user);
++        EditText pass=new EditText(this);pass.setSingleLine();pass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);pass.setHint("3X 密码");f.addView(pass);
++        AlertDialog d=new AlertDialog.Builder(this).setView(f).setPositiveButton("保存并打开",null).create();
++        bindingDialog=d;
++        d.setOnDismissListener(v->{bindingDialog=null;if(endpoint==null)finish();});
++        d.setOnShowListener(v->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(btn->{
++            PanelEndpoint next=PanelEndpoint.parse(address.getText().toString());
++            String name=user.getText().toString().trim(),pwd=pass.getText().toString();
++            if(next==null){address.setError("请输入有效的 HTTPS 地址，且以 /panel/clients 结尾");return;}
++            if(name.isEmpty()){user.setError("请输入 3X 用户名");return;}
++            if(pwd.isEmpty()){pass.setError("请输入 3X 密码");return;}
++            PanelEndpoint old=endpoint;endpoint=next;
++            if(!saveLogin(name,pwd)){endpoint=old;pass.setError("设备密钥存储不可用");return;}
++            settings().edit().putString("endpoint",next.home).apply();
++            pass.setText("");pageGeneration++;web.stopLoading();dialogShown=true;
++            if(old==null||!next.home.equals(old.home)){
++                CookieManager.getInstance().removeAllCookies(ok->{if(!isFinishing()&&!isDestroyed()){CookieManager.getInstance().flush();open();}});
++            }else open();
++            d.dismiss();
++        }));
++        d.show();
++    }
++    private void configure(boolean reopen){
++        LinearLayout f=new LinearLayout(this);f.setOrientation(LinearLayout.VERTICAL);f.setPadding(dp(20),0,dp(20),0);
++        EditText user=new EditText(this);user.setHint("用户名");user.setSingleLine();user.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);f.addView(user);
++        EditText pass=new EditText(this);pass.setHint("密码");pass.setSingleLine();pass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);f.addView(pass);
++        AlertDialog d=new AlertDialog.Builder(this).setTitle("在本机启用自动登录")
++          .setMessage("账号密码只保存在这台设备；可取消并在网页上手动登录。").setView(f)
++          .setPositiveButton("保存并登录",null).setNegativeButton("取消",null).create();
++        d.setOnShowListener(x->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
++            String name=user.getText().toString(), pwd=pass.getText().toString();
++            if(name.trim().isEmpty()){user.setError("请输入用户名");return;}
++            if(pwd.isEmpty()){pass.setError("请输入密码");return;}
++            if(!saveLogin(name,pwd)){Toast.makeText(this,"设备密钥存储不可用，请在网页手动登录。",Toast.LENGTH_LONG).show();return;}
++            pass.setText("");d.dismiss();
++            if(reopen||failed)open();else{attempted=false;pollLogin(pageGeneration,14);}
++        }));
++        d.show();
++    }
++    private SharedPreferences prefs(){return getSharedPreferences("integrated_panel_secure",MODE_PRIVATE);}
++    private SecretKey key(boolean create)throws Exception{
++        KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
++        if(ks.containsAlias(KEY))return (SecretKey)ks.getKey(KEY,null);
++        if(!create)return null;
++        KeyGenerator g=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore");
++        g.init(new KeyGenParameterSpec.Builder(KEY,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
++            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build());
++        return g.generateKey();
++    }
++    private boolean saveLogin(String u,String p){
++        try{Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,key(true));
++            byte[] data=new JSONObject().put("panel",endpoint.home).put("username",u).put("password",p).toString().getBytes(StandardCharsets.UTF_8);
++            return prefs().edit().putString("iv",Base64.encodeToString(c.getIV(),Base64.NO_WRAP))
++                .putString("encrypted",Base64.encodeToString(c.doFinal(data),Base64.NO_WRAP)).commit();
++        }catch(Exception e){return false;}
++    }
++    private String[] loadLogin(){
++        String encrypted=prefs().getString("encrypted",null),iv=prefs().getString("iv",null);
++        if(encrypted==null||iv==null)return null;
++        try{Cipher c=Cipher.getInstance("AES/GCM/NoPadding");SecretKey key=key(false);if(key==null)return null;
++            c.init(Cipher.DECRYPT_MODE,key,new GCMParameterSpec(128,Base64.decode(iv,Base64.NO_WRAP)));
++            JSONObject o=new JSONObject(new String(c.doFinal(Base64.decode(encrypted,Base64.NO_WRAP)),StandardCharsets.UTF_8));
++            if(endpoint==null||!endpoint.home.equals(o.optString("panel")))return null;
++            return new String[]{o.getString("username"),o.getString("password")};
++        }catch(Exception e){return null;}
++    }
++    @Override public void onBackPressed(){if(web.canGoBack())web.goBack();else super.onBackPressed();}
++    @Override protected void onPause(){super.onPause();CookieManager.getInstance().flush();}
++    @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);if(web!=null){web.stopLoading();web.destroy();}super.onDestroy();}
++}
+diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelEndpoint.java hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelEndpoint.java
+--- upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelEndpoint.java	1969-12-31 16:00:00.000000000 -0800
++++ hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/PanelEndpoint.java	2026-12-07 20:39:40.856908073 -0800
+@@ -0,0 +1,57 @@
++package com.hiddify.hiddify;
++
++import java.net.URI;
++import java.util.Locale;
++
++final class PanelEndpoint {
++    final String origin, root, home;
++
++    private PanelEndpoint(String origin, String root) {
++        this.origin=origin; this.root=root; this.home=origin+root+"/panel/clients";
++    }
++
++    private static URI secureUri(String raw) {
++        try {
++            URI uri=new URI(raw);
++            if(!"https".equalsIgnoreCase(uri.getScheme())||uri.getHost()==null||uri.getUserInfo()!=null||
++                uri.getPort()==0||uri.getPort()>65535||uri.getRawAuthority().endsWith(":"))return null;
++            return uri;
++        }catch(Exception e){return null;}
++    }
++
++    private static String origin(URI u) {
++        int p=u.getPort();
++        return "https://"+u.getHost().toLowerCase(Locale.ROOT)+(p<0||p==443?"":":"+p);
++    }
++
++    static PanelEndpoint parse(String input) {
++        if(input==null)return null;
++        URI u=secureUri(input.trim());
++        if(u==null||u.getRawQuery()!=null||u.getRawFragment()!=null)return null;
++        String path=u.getRawPath();
++        if(path.endsWith("/"))path=path.substring(0,path.length()-1);
++        if(!path.matches("(?:/[A-Za-z0-9_-]+)*/panel/clients"))return null;
++        return new PanelEndpoint(origin(u),path.substring(0,path.length()-"/panel/clients".length()));
++    }
++
++    boolean allows(String raw) {
++        URI u=secureUri(raw);
++        if(u==null||!origin.equals(origin(u)))return false;
++        String rawPath=u.getRawPath(), path=u.getPath();
++        if(rawPath==null||rawPath.toLowerCase(Locale.ROOT).matches(".*%(2e|2f|5c|25).*")||path.contains("\\"))return false;
++        for(String step:path.split("/"))if(step.equals(".")||step.equals(".."))return false;
++        return root.isEmpty()||path.equals(root)||path.startsWith(root+"/");
++    }
++
++    String loginPaths() {
++        return (root.isEmpty()?"/":root+"|"+root+"/")+"|"+root+"/login|"+root+"/login/|"+
++            root+"/panel|"+root+"/panel/|"+root+"/panel/login|"+root+"/panel/login/|"+root+"/panel/clients|"+root+"/panel/clients/";
++    }
++
++    boolean isLogin(String raw) {
++        if(!allows(raw))return false;
++        URI u=secureUri(raw);
++        for(String path:loginPaths().split("\\|"))if(path.equals(u.getRawPath()))return true;
++        return false;
++    }
++}
+diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/WelcomeActivity.java hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/WelcomeActivity.java
+--- upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/WelcomeActivity.java	1969-12-31 16:00:00.000000000 -0800
++++ hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/WelcomeActivity.java	2026-12-07 21:06:12.858531462 -0800
+@@ -0,0 +1,36 @@
++package com.hiddify.hiddify;
++
++import android.app.Activity;
++import android.content.Intent;
++import android.graphics.Typeface;
++import android.os.Bundle;
++import android.view.View;
++import android.widget.*;
++import static com.panel.mobile.EpmcViews.*;
++
++public final class WelcomeActivity extends Activity {
++    @Override protected void onCreate(Bundle state){
++        super.onCreate(state);
++        if(state==null && getSharedPreferences("the_epmc_launch",MODE_PRIVATE).getBoolean("opened",false)){
++            startActivity(new Intent(this,MainActivity.class));finish();return;
++        }
++        getSharedPreferences("the_epmc_launch",MODE_PRIVATE).edit().putBoolean("opened",true).apply();
++        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(PAPER);
++        scroll.setOnApplyWindowInsetsListener((v,in)->{v.setPadding(in.getSystemWindowInsetLeft(),in.getSystemWindowInsetTop(),
++            in.getSystemWindowInsetRight(),in.getSystemWindowInsetBottom());return in;});
++        LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);
++        content.setPadding(dp(this,24),dp(this,56),dp(this,24),dp(this,28));
++        scroll.addView(content,new ScrollView.LayoutParams(-1,-1));
++        TextView brand=label(this,"THE EPMC",13,BLUE);brand.setLetterSpacing(.18f);brand.setTypeface(null,Typeface.BOLD);content.addView(brand);
++        TextView hi=label(this,"泥嚎~想做点什么",36,INK);hi.setTypeface(null,Typeface.BOLD);hi.setPadding(0,dp(this,20),0,dp(this,36));content.addView(hi);
++        View panel=routeCard(this,"01","3X 管理后台","绑定一次，之后直接打开",false,()->startActivity(new Intent(this,PanelActivity.class)));
++        View vpn=routeCard(this,"02","VPN","节点、导入和分流设置",true,()->{startActivity(new Intent(this,MainActivity.class));finish();});
++        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(this,14);content.addView(panel,lp);
++        content.addView(vpn,new LinearLayout.LayoutParams(-1,-2));setContentView(scroll);scroll.requestApplyInsets();
++        if(state==null){reveal(panel,70);reveal(vpn,170);}
++    }
++    private void reveal(View v,int delay){
++        v.setAlpha(0f);v.setTranslationY(dp(this,14));
++        v.animate().alpha(1f).translationY(0f).setStartDelay(delay).setDuration(330).start();
++    }
++}
+diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt hiddify-app-5.9.15/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt
+--- upstream-clean/hiddify-app-5.9.15/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt	2026-11-18 16:43:20.000000000 -0800
++++ hiddify-app-5.9.15/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt	2026-12-07 21:06:12.899636703 -0800
+@@ -53,6 +53,27 @@
+         // versions, with transparent bars the Flutter UI draws behind. After super, which
+         // tints the status bar for its own fullscreen look.
+         enableEdgeToEdge()
++        val outer = android.widget.FrameLayout(this)
++        val area = android.widget.FrameLayout(this)
++        outer.setOnApplyWindowInsetsListener { v, insets ->
++            v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
++                insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
++            insets
++        }
++        outer.addView(area, android.widget.FrameLayout.LayoutParams(-1, -1))
++        FloatGear.attach(this, area) { anchor ->
++            android.widget.PopupMenu(this, anchor).apply {
++                menu.add("切换 3X 管理后台")
++                setOnMenuItemClickListener {
++                    startActivity(Intent(this@MainActivity, PanelActivity::class.java))
++                    true
++                }
++                show()
++            }
++        }
++        addContentView(outer, android.view.ViewGroup.LayoutParams(-1, -1))
++        outer.requestApplyInsets()
++
+     }
+ 
+     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_panel.xml hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_panel.xml
+--- upstream-clean/hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_panel.xml	1969-12-31 16:00:00.000000000 -0800
++++ hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_panel.xml	2026-12-07 20:39:40.834761300 -0800
+@@ -0,0 +1,5 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
++ <path android:fillColor="#101C2F" android:pathData="M0,0h48v48h-48z"/>
++ <path android:fillColor="#62A4FC" android:pathData="M9,10h30v7h-30zM9,21h13v17h-13z"/>
++ <path android:fillColor="#E8F2FF" android:pathData="M26,21h13v7h-13zM26,32h13v6h-13z"/>
++</vector>
+diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_settings.xml hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_settings.xml
+--- upstream-clean/hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_settings.xml	1969-12-31 16:00:00.000000000 -0800
++++ hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_settings.xml	2026-12-07 20:39:40.833313630 -0800
+@@ -0,0 +1,4 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
++ <path android:fillColor="#26334A" android:pathData="M19.43,12.98c0.04,-0.32 0.07,-0.65 0.07,-0.98s-0.03,-0.66 -0.08,-0.98l2.11,-1.65c0.19,-0.15 0.24,-0.42 0.12,-0.64l-2,-3.46c-0.12,-0.22 -0.39,-0.31 -0.61,-0.22l-2.49,1c-0.52,-0.39 -1.07,-0.72 -1.68,-0.97l-0.38,-2.65C14.46,2.18 14.25,2 14,2h-4c-0.25,0 -0.45,0.18 -0.49,0.42L9.13,5.07c-0.61,0.25 -1.17,0.59 -1.68,0.97l-2.49,-1c-0.23,-0.09 -0.49,0 -0.61,0.22l-2,3.46c-0.13,0.22 -0.07,0.49 0.12,0.64l2.11,1.65c-0.05,0.32 -0.08,0.66 -0.08,0.99s0.03,0.66 0.08,0.98l-2.11,1.65c-0.19,0.15 -0.24,0.42 -0.12,0.64l2,3.46c0.12,0.22 0.39,0.31 0.61,0.22l2.49,-1c0.52,0.39 1.07,0.72 1.68,0.97l0.38,2.65c0.04,0.24 0.24,0.42 0.49,0.42h4c0.25,0 0.46,-0.18 0.49,-0.42l0.38,-2.65c0.61,-0.25 1.17,-0.58 1.68,-0.97l2.49,1c0.23,0.09 0.49,0 0.61,-0.22l2,-3.46c0.12,-0.22 0.07,-0.49 -0.12,-0.64zM12,15.5c-1.93,0 -3.5,-1.57 -3.5,-3.5s1.57,-3.5 3.5,-3.5 3.5,1.57 3.5,3.5 -1.57,3.5 -3.5,3.5z"/>
++</vector>
+diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/res/values/vps_panel_style.xml hiddify-app-5.9.15/android/app/src/main/res/values/vps_panel_style.xml
+--- upstream-clean/hiddify-app-5.9.15/android/app/src/main/res/values/vps_panel_style.xml	1969-12-31 16:00:00.000000000 -0800
++++ hiddify-app-5.9.15/android/app/src/main/res/values/vps_panel_style.xml	2026-12-07 20:39:40.853081940 -0800
+@@ -0,0 +1,9 @@
++<resources>
++ <style name="VpsPanelTheme" parent="android:style/Theme.Material.Light.NoActionBar">
++  <item name="android:fontFamily">sans</item>
++  <item name="android:windowLightStatusBar">true</item>
++  <item name="android:statusBarColor">#F5F8FC</item>
++  <item name="android:colorAccent">#1B61C7</item>
++  <item name="android:windowBackground">#F5F8FC</item>
++ </style>
++</resources>
+diff -ruN upstream-clean/hiddify-app-5.9.15/lib/core/model/constants.dart hiddify-app-5.9.15/lib/core/model/constants.dart
+--- upstream-clean/hiddify-app-5.9.15/lib/core/model/constants.dart	2026-11-18 16:43:20.000000000 -0800
++++ hiddify-app-5.9.15/lib/core/model/constants.dart	2026-12-07 20:40:10.607425240 -0800
+@@ -6,8 +6,9 @@
+   static const appName = "Hiddify";
+   static const githubUrl = "https://github.com/hiddify/hiddify-next";
+   static const licenseUrl = "https://github.com/hiddify/hiddify-next?tab=License-1-ov-file#readme";
+-  static const githubReleasesApiUrl = "https://api.github.com/repos/hiddify/hiddify-app/releases";
+-  static const githubLatestReleaseUrl = "https://github.com/hiddify/hiddify-app/releases/latest";
++  static const _releaseRepo = const String.fromEnvironment("VPS_RELEASE_REPOSITORY", defaultValue: "hiddify/hiddify-app");
++  static const githubReleasesApiUrl = "https://api.github.com/repos/$_releaseRepo/releases";
++  static const githubLatestReleaseUrl = "https://github.com/$_releaseRepo/releases/latest";
+   static const telegramChannelUrl = "https://t.me/hiddify";
+   static const telegramChannelHandle = "@hiddify";
+ 
+diff -ruN upstream-clean/hiddify-app-5.9.15/vps-tests/FloatingPositionTest.java hiddify-app-5.9.15/vps-tests/FloatingPositionTest.java
+--- upstream-clean/hiddify-app-5.9.15/vps-tests/FloatingPositionTest.java	1969-12-31 16:00:00.000000000 -0800
++++ hiddify-app-5.9.15/vps-tests/FloatingPositionTest.java	2026-12-07 20:40:09.141880148 -0800
+@@ -0,0 +1,24 @@
++package com.hiddify.hiddify;
++
++public final class FloatingPositionTest {
++    private static void expect(float actual, float wanted) {
++        if (Math.abs(actual - wanted) > .01f) throw new AssertionError(actual + " != " + wanted);
++    }
++    public static void main(String[] args) {
++        FloatingPosition p = new FloatingPosition(1f, .86f);
++        expect(p.x(370, 62, 10), 298);
++        expect(p.y(740, 48, 10), 587.92f);
++        p.move(155, 346, 372, 740, 62, 48, 10);
++        expect(p.fx, .5f); expect(p.fy, .5f);
++        expect(p.x(740, 62, 10), 339);
++        p.move(-700, 2000, 372, 740, 62, 48, 10);
++        expect(p.x(372, 62, 10), 10); expect(p.y(740, 48, 10), 682);
++        p.move(5, 5, 60, 40, 62, 48, 10);
++        expect(p.x(60, 62, 10), 0); expect(p.y(40, 48, 10), 0);
++        expect(p.fy, 1);
++        expect(new FloatingPosition(Float.NaN, Float.NaN).fx, 1);
++        if (FloatingPosition.isDrag(3,4,8) || !FloatingPosition.isDrag(7,7,8))
++            throw new AssertionError("Drag threshold");
++        System.out.println("Floating settings: placement, rotation, bounds and drag threshold passed");
++    }
++}
+diff -ruN upstream-clean/hiddify-app-5.9.15/vps-tests/PanelEndpointTest.java hiddify-app-5.9.15/vps-tests/PanelEndpointTest.java
+--- upstream-clean/hiddify-app-5.9.15/vps-tests/PanelEndpointTest.java	1969-12-31 16:00:00.000000000 -0800
++++ hiddify-app-5.9.15/vps-tests/PanelEndpointTest.java	2026-12-07 20:40:09.143073907 -0800
+@@ -0,0 +1,22 @@
++package com.hiddify.hiddify;
++public final class PanelEndpointTest {
++    private static void check(boolean pass) { if(!pass)throw new AssertionError(); }
++    public static void main(String[] args) {
++        PanelEndpoint e=PanelEndpoint.parse("https://pAnel.example:38443/demo/panel/clients/");
++        check(e!=null&&e.home.equals("https://panel.example:38443/demo/panel/clients"));
++        check(e.allows("https://panel.example:38443/demo/panel/clients?q=1"));
++        check(e.isLogin("https://panel.example:38443/demo/login/"));
++        check(!e.allows("http://panel.example:38443/demo/"));
++        check(!e.allows("https://panel.example/demo/"));
++        check(!e.allows("https://panel.example:38443/demox/"));
++        check(!e.allows("https://panel.example:38443/demo/../else"));
++        check(!e.allows("https://panel.example:38443/demo/%2E%2E/else"));
++        check(!e.allows("https://panel.example:38443/demo/%252e/else"));
++        check(!e.isLogin("https://panel.example:38443/demo/panel/settings"));
++        check(PanelEndpoint.parse("https://alice@panel.example/demo/panel/clients")==null);
++        check(PanelEndpoint.parse("https://panel.example/demo/panel/clients?a=1")==null);
++        check(PanelEndpoint.parse("https://panel.example/%2e%2e/panel/clients")==null);
++        check(PanelEndpoint.parse("https://[::1]:443/panel/clients").home.equals("https://[::1]/panel/clients"));
++        System.out.println("HTTPS endpoint validation and route isolation passed");
++    }
++}

@@ -1,0 +1,57 @@
+name: Build The EPMC Android
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    env:
+      CHANNEL: prod
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: fork-source
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: hiddify/hiddify-app
+          ref: 365a2f567aa83558eae990219f3185a32842484f
+          path: source
+          persist-credentials: false
+      - name: Apply published source changes
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' c37a2871a73ff7c08bf973d58b24bad1570bc4f1a0978380705e6092d4ce6b11 fork-source/.github/workflows/The-EPMC-Android.patch | sha256sum -c -
+          cd source
+          git apply --check ../fork-source/.github/workflows/The-EPMC-Android.patch
+          git apply ../fork-source/.github/workflows/The-EPMC-Android.patch
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: 17
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+      - uses: subosito/flutter-action@fd55f4c5af5b953cc57a2be44cb082c8f6635e8e
+        with:
+          flutter-version: 3.38.5
+          channel: stable
+          cache: true
+      - name: Prepare published upstream Android core
+        working-directory: source
+        run: make android-apk-prepare
+      - name: Build Android test APK
+        working-directory: source
+        run: |
+          flutter build apk --release -t lib/main_prod.dart --build-name 2.0.0 \
+            --build-number "$((1000 + GITHUB_RUN_NUMBER))" \
+            --dart-define="VPS_RELEASE_REPOSITORY=$GITHUB_REPOSITORY"
+          mkdir -p ../out
+          cp build/app/outputs/flutter-apk/app-release.apk ../out/The-EPMC-Android-Candidate.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: The-EPMC-Android-Candidate
+          path: out/The-EPMC-Android-Candidate.apk
