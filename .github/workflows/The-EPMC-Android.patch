@@ -736,11 +736,24 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/kotlin/com/hidd
 diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_panel.xml hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_panel.xml
 --- upstream-clean/hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_panel.xml	1969-12-31 16:00:00.000000000 -0800
 +++ hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_panel.xml	2026-12-07 20:39:40.834761300 -0800
-@@ -0,0 +1,5 @@
-+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
-+ <path android:fillColor="#101C2F" android:pathData="M0,0h48v48h-48z"/>
-+ <path android:fillColor="#62A4FC" android:pathData="M9,10h30v7h-30zM9,21h13v17h-13z"/>
-+ <path android:fillColor="#E8F2FF" android:pathData="M26,21h13v7h-13zM26,32h13v6h-13z"/>
+@@ -0,0 +1,18 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="108dp" android:height="108dp"
++    android:viewportWidth="256" android:viewportHeight="256">
++    <path android:fillColor="#000000"
++        android:pathData="M55,0 H201 A55,55 0,0 1,256 55 V201 A55,55 0,0 1,201 256 H55 A55,55 0,0 1,0 201 V55 A55,55 0,0 1,55 0 Z" />
++    <path android:fillColor="#00000000" android:strokeColor="#418CFF"
++        android:strokeWidth="5" android:strokeLineJoin="round" android:strokeLineCap="butt"
++        android:pathData="M58 54H117V68H75V79H110V93H75V105H117V119H58Z" />
++    <path android:fillColor="#00000000" android:strokeColor="#418CFF"
++        android:strokeWidth="5" android:strokeLineJoin="round" android:strokeLineCap="butt"
++        android:pathData="M139 54H169C188 54 200 63 200 79S188 106 169 106H156V119H139Z M156 68V92H168C178 92 183 87 183 80S178 68 168 68Z" />
++    <path android:fillColor="#00000000" android:strokeColor="#FFD745"
++        android:strokeWidth="18" android:strokeLineJoin="round" android:strokeLineCap="round"
++        android:pathData="M60 195V146L86 175L111 146V195" />
++    <path android:fillColor="#00000000" android:strokeColor="#FFD745"
++        android:strokeWidth="18" android:strokeLineJoin="round" android:strokeLineCap="round"
++        android:pathData="M194 151C189 146 182 144 174 144C158 144 147 156 147 171C147 187 158 198 174 198C183 198 190 194 195 189" />
 +</vector>
 diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_settings.xml hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_settings.xml
 --- upstream-clean/hiddify-app-5.9.15/android/app/src/main/res/drawable/ic_vps_settings.xml	1969-12-31 16:00:00.000000000 -0800
@@ -2336,6 +2349,19 @@ diff -ruN a/lib/features/route_rules/notifier/rules_notifier.dart b/lib/features
        return false;
      }
    }
+diff -ruN a/pubspec.yaml b/pubspec.yaml
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -176,9 +176,6 @@
+     - assets/images/tray_icon_connected_dark.png
+     - assets/images/tray_icon_disconnected.ico
+     - assets/images/tray_icon_disconnected.png
+-    - assets/images/connect_norouz.PNG
+-    - assets/images/disconnect_norouz.PNG
+-    - assets/images/world_map.png
+     - assets/images/source/ic_launcher_border.png
+ 
+   fonts:
 diff -ruN a/test/epmc_brick_wall_test.dart b/test/epmc_brick_wall_test.dart
 --- /dev/null
 +++ b/test/epmc_brick_wall_test.dart
