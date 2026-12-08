@@ -193,10 +193,10 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddif
 +        return outer;
 +    }
 +}
-diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/FloatGear.java hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/FloatGear.java
---- upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/FloatGear.java	1969-12-31 16:00:00.000000000 -0800
-+++ hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/FloatGear.java	2026-12-07 21:06:12.860621561 -0800
-@@ -0,0 +1,69 @@
+diff -ruN a/android/app/src/main/java/com/hiddify/hiddify/FloatGear.java b/android/app/src/main/java/com/hiddify/hiddify/FloatGear.java
+--- /dev/null
++++ b/android/app/src/main/java/com/hiddify/hiddify/FloatGear.java
+@@ -0,0 +1,70 @@
 +package com.hiddify.hiddify;
 +import android.app.Activity;
 +import android.content.SharedPreferences;
@@ -206,7 +206,7 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddif
 +import android.view.*;
 +import android.widget.*;
 +final class FloatGear {
-+    static void attach(Activity context, FrameLayout surface, java.util.function.Consumer<View> action){
++    static ImageButton attach(Activity context, FrameLayout surface, java.util.function.Consumer<View> action){
 +        SharedPreferences ui=context.getSharedPreferences("the_epmc_interface",Activity.MODE_PRIVATE);
 +        ImageButton button=new ImageButton(context,null,android.R.attr.borderlessButtonStyle);
 +        button.setImageResource(R.drawable.ic_vps_settings);
@@ -264,6 +264,7 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddif
 +                }
 +            }
 +        });
++        return button;
 +    }
 +}
 diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/FloatingPosition.java hiddify-app-5.9.15/android/app/src/main/java/com/hiddify/hiddify/FloatingPosition.java
@@ -705,7 +706,17 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddif
 diff -ruN a/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt b/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt
 --- a/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt
 +++ b/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt
-@@ -23,6 +23,7 @@
+@@ -13,6 +13,9 @@
+ import androidx.core.app.ActivityCompat
+ import androidx.core.content.ContextCompat
+ import androidx.core.content.IntentCompat
++import androidx.core.view.WindowCompat
++import androidx.core.view.WindowInsetsCompat
++import androidx.core.view.WindowInsetsControllerCompat
+ import androidx.lifecycle.MutableLiveData
+ import androidx.lifecycle.lifecycleScope
+ import com.hiddify.hiddify.bg.BoxService
+@@ -23,6 +26,7 @@
  import com.hiddify.hiddify.constant.Status
  import io.flutter.embedding.android.FlutterFragmentActivity
  import io.flutter.embedding.engine.FlutterEngine
@@ -713,7 +724,15 @@ diff -ruN a/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt b/an
  import kotlinx.coroutines.CompletableDeferred
  import kotlinx.coroutines.Dispatchers
  import kotlinx.coroutines.launch
-@@ -53,11 +54,60 @@
+@@ -40,6 +44,7 @@
+     }
+ 
+     private val connection = ServiceConnection(this, this)
++    private var floatGear: android.view.View? = null
+ 
+     val logList = LinkedList<String>()
+     var logCallback: ((Boolean) -> Unit)? = null
+@@ -53,11 +58,105 @@
          // versions, with transparent bars the Flutter UI draws behind. After super, which
          // tints the status bar for its own fullscreen look.
          enableEdgeToEdge()
@@ -725,7 +744,7 @@ diff -ruN a/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt b/an
 +            insets
 +        }
 +        outer.addView(area, android.widget.FrameLayout.LayoutParams(-1, -1))
-+        FloatGear.attach(this, area) { anchor ->
++        floatGear = FloatGear.attach(this, area) { anchor ->
 +            showGearMenu(anchor)
 +        }
 +        addContentView(outer, android.view.ViewGroup.LayoutParams(-1, -1))
@@ -771,6 +790,51 @@ diff -ruN a/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt b/an
          super.configureFlutterEngine(flutterEngine)
          instance = this
 +        updateChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "the_epmc/update")
++        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "the_epmc/egg")
++            .setMethodCallHandler { call, result ->
++                val flag = java.io.File(noBackupFilesDir, "epmc_egg_achievement")
++                fun readFlag() = runCatching { flag.readText() }.getOrDefault("")
++                fun remember(value: String): Boolean {
++                    val atomic = android.util.AtomicFile(flag)
++                    return runCatching {
++                        val stream = atomic.startWrite()
++                        try {
++                            stream.write(value.toByteArray(Charsets.UTF_8))
++                            atomic.finishWrite(stream)
++                        } catch (e: Exception) {
++                            atomic.failWrite(stream)
++                            throw e
++                        }
++                    }.isSuccess
++                }
++                val controller = WindowCompat.getInsetsController(window, window.decorView)
++                when (call.method) {
++                    "enter" -> {
++                        if (readFlag().isEmpty()) remember("pending")
++                        val bounds = floatGear?.let { gear ->
++                            val location = IntArray(2)
++                            gear.getLocationInWindow(location)
++                            val d = resources.displayMetrics.density.toDouble()
++                            gear.visibility = android.view.View.INVISIBLE
++                            listOf(location[0] / d, location[1] / d, gear.width / d, gear.height / d)
++                        }
++                        controller.systemBarsBehavior =
++                            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
++                        controller.hide(WindowInsetsCompat.Type.systemBars())
++                        result.success(bounds)
++                    }
++                    "restore" -> {
++                        floatGear?.visibility = android.view.View.VISIBLE
++                        controller.show(WindowInsetsCompat.Type.systemBars())
++                        result.success(null)
++                    }
++                    "consumeAchievement" -> {
++                        result.success(readFlag() == "pending" && remember("shown"))
++                    }
++                    else -> result.notImplemented()
++                }
++            }
++
          reconnect()
          flutterEngine.plugins.add(MethodHandler(lifecycleScope))
          flutterEngine.plugins.add(PlatformSettingsHandler())
@@ -954,7 +1018,7 @@ diff -ruN a/lib/main_lite.dart b/lib/main_lite.dart
 diff -ruN a/lib/epmc/brick_wall.dart b/lib/epmc/brick_wall.dart
 --- /dev/null
 +++ b/lib/epmc/brick_wall.dart
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,140 @@
 +import 'dart:math' as math;
 +import 'package:flutter/material.dart';
 +
@@ -974,6 +1038,30 @@ diff -ruN a/lib/epmc/brick_wall.dart b/lib/epmc/brick_wall.dart
 +
 +class _BrickPainter extends CustomPainter {
 +  _BrickPainter(this.track) : super(repaint: track);
++  static const _stickerCenter = Offset(111, 58.5);
++
++  void _drawSticker(Canvas canvas, TextPainter text, double opacity) {
++    canvas.save();
++    canvas.translate(_stickerCenter.dx, _stickerCenter.dy);
++    canvas.rotate(-.13);
++    canvas.drawRRect(
++      RRect.fromRectAndRadius(
++        const Rect.fromLTWH(-27, -24, 54, 48),
++        const Radius.circular(2),
++      ),
++      Paint()..color = const Color(0xfff6eddf).withValues(alpha: opacity),
++    );
++    canvas.drawOval(
++      const Rect.fromLTWH(-21, -20, 42, 40),
++      Paint()
++        ..color = const Color(0xffc92d28).withValues(alpha: opacity)
++        ..style = PaintingStyle.stroke
++        ..strokeWidth = 2.2,
++    );
++    text.paint(canvas, Offset(-text.width / 2, -text.height / 2));
++    canvas.restore();
++  }
++
 +  final Animation<double> track;
 +
 +  @override
@@ -993,6 +1081,18 @@ diff -ruN a/lib/epmc/brick_wall.dart b/lib/epmc/brick_wall.dart
 +    for (var i = 0; i < 3; i++) {
 +      c.drawCircle(Offset(98 + 14.0 * i, center.dy), 2.8 + t * 1.2, spark);
 +    }
++    final stickerInk = TextPainter(
++      text: TextSpan(
++        text: '拆',
++        style: TextStyle(
++          color: const Color(0xffb92622).withValues(alpha: 1 - t),
++          fontSize: 29,
++          fontWeight: FontWeight.w900,
++          height: 1,
++        ),
++      ),
++      textDirection: TextDirection.ltr,
++    )..layout();
 +    const shades = [
 +      Color(0xffa34b34),
 +      Color(0xffc96344),
@@ -1035,9 +1135,23 @@ diff -ruN a/lib/epmc/brick_wall.dart b/lib/epmc/brick_wall.dart
 +            ..color = const Color(0xfff8bb8b).withValues(alpha: .20 * (1 - u))
 +            ..style = PaintingStyle.stroke,
 +        );
++        final originalBrick = Rect.fromLTRB(start, by - 7, stop, by + 7);
++        if (t > .04 &&
++            originalBrick.overlaps(
++              Rect.fromCenter(center: _stickerCenter, width: 62, height: 56),
++            )) {
++          c.save();
++          c.clipRRect(box);
++          c.scale(1 - .42 * u, 1 - .44 * u);
++          c.translate(-bx, -by);
++          _drawSticker(c, stickerInk, 1 - t);
++          c.restore();
++        }
 +        c.restore();
 +      }
 +    }
++    if (t <= .04) _drawSticker(c, stickerInk, 1 - t);
++    stickerInk.dispose();
 +    c.restore();
 +  }
 +
@@ -1048,18 +1162,24 @@ diff -ruN a/lib/epmc/brick_wall.dart b/lib/epmc/brick_wall.dart
 diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 --- /dev/null
 +++ b/lib/epmc/epmc_lite.dart
-@@ -0,0 +1,1129 @@
+@@ -0,0 +1,1418 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:io';
 +import 'dart:math' as math;
++import 'dart:ui' as ui;
 +
 +import 'package:file_picker/file_picker.dart';
 +import 'package:flutter/material.dart';
 +import 'package:flutter/services.dart';
++import 'package:flutter/rendering.dart';
 +import 'package:hiddify/core/preferences/general_preferences.dart';
++import 'package:hiddify/core/preferences/preferences_provider.dart';
++import 'package:hiddify/epmc/app_regions.dart';
 +import 'package:hiddify/epmc/brick_wall.dart';
 +import 'package:hiddify/epmc/release_check.dart';
++import 'package:hiddify/epmc/screen_shatter.dart';
++import 'package:hiddify/epmc/speed_endpoint.dart';
 +import 'package:hiddify/features/app_based_routing/model/per_app_proxy_mode.dart';
 +import 'package:hiddify/features/connection/model/connection_status.dart';
 +import 'package:hiddify/features/connection/notifier/connection_notifier.dart';
@@ -1070,6 +1190,7 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +import 'package:hiddify/features/proxy/data/proxy_data_providers.dart';
 +import 'package:hiddify/features/proxy/overview/proxies_overview_notifier.dart';
 +import 'package:hiddify/features/route_rules/notifier/rules_notifier.dart';
++import 'package:hiddify/features/settings/data/config_option_repository.dart';
 +import 'package:hiddify/hiddifycore/generated/v2/config/route_rule.pb.dart';
 +import 'package:hiddify/hiddifycore/generated/v2/hcore/hcore.pb.dart'
 +    show OutboundInfo;
@@ -1126,13 +1247,25 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +}
 +
 +class _DashboardState extends ConsumerState<_Dashboard>
-+    with SingleTickerProviderStateMixin {
++    with TickerProviderStateMixin {
 +  late final AnimationController _wall;
 +  late final AppLifecycleListener _lifecycle;
 +  bool? _breaking;
 +  bool _busy = false;
++  static const _speedUrlKey = 'epmc.manual_speed_test_url';
++  ({int delayMs, double? mbps})? _manualSpeedResult;
 +  bool _checkingRelease = false;
 +  bool _showingRelease = false;
++  final _eggBoundary = GlobalKey();
++  final _eggTaps = Stopwatch();
++  late final AnimationController _shatter;
++  int _eggClicks = 0;
++  bool _eggActive = false;
++  bool _eggPaused = false;
++  ui.Image? _eggImage;
++  Rect? _eggGear;
++  Size _eggSize = Size.zero;
++  static const _eggChannel = MethodChannel('the_epmc/egg');
 +  static const _updateChannel = MethodChannel('the_epmc/update');
 +
 +  @override
@@ -1148,12 +1281,23 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +            if (mounted && _breaking != null) setState(() => _breaking = null);
 +          }
 +        });
++    _shatter =
++        AnimationController(
++          vsync: this,
++          duration: const Duration(milliseconds: 1150),
++        )..addStatusListener((status) {
++          if (mounted && status == AnimationStatus.completed && _eggActive) {
++            _removeEggImage();
++          }
++        });
 +    _lifecycle = AppLifecycleListener(
 +      onPause: () {
++        _eggPaused = _eggActive;
 +        unawaited(ref.read(hiddifyCoreServiceProvider).closeFront());
 +      },
 +      onResume: () {
 +        unawaited(ref.read(hiddifyCoreServiceProvider).init());
++        if (_eggPaused) unawaited(_resumeEgg());
 +      },
 +    );
 +    if (Platform.isAndroid) {
@@ -1163,13 +1307,16 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +        }
 +      });
 +      WidgetsBinding.instance.addPostFrameCallback((_) {
-+        if (mounted) unawaited(_checkVersion());
++        if (mounted) {
++          unawaited(_checkVersion());
++          unawaited(_showEggAchievement());
++        }
 +      });
 +    }
 +  }
 +
 +  Future<void> _checkVersion({bool manual = false}) async {
-+    if (_showingRelease) return;
++    if (_showingRelease || _eggActive) return;
 +    if (_checkingRelease) {
 +      if (manual) _toast('正在检查更新…');
 +      return;
@@ -1178,7 +1325,7 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +    try {
 +      final installed = (await PackageInfo.fromPlatform()).version;
 +      final release = await checkEpmcRelease(installed);
-+      if (!mounted) return;
++      if (!mounted || _eggActive) return;
 +      if (release != null) {
 +        await _offerUpdate(release);
 +      } else if (manual) {
@@ -1252,10 +1399,95 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +    if (mounted) _toast('无法打开 GitHub 下载链接，请稍后重试。');
 +  }
 +
++  void _tapVpnTitle() {
++    if (_eggActive || !Platform.isAndroid) return;
++    if (_eggTaps.elapsed > const Duration(seconds: 3)) _eggClicks = 0;
++    _eggTaps
++      ..reset()
++      ..start();
++    if (++_eggClicks == 10) {
++      _eggClicks = 0;
++      unawaited(_playEgg());
++    }
++  }
++
++  Future<void> _playEgg() async {
++    final boundary = _eggBoundary.currentContext?.findRenderObject();
++    if (boundary is! RenderRepaintBoundary || !boundary.hasSize) return;
++    final size = boundary.size;
++    _eggActive = true;
++    ui.Image? image;
++    Rect? gear;
++    try {
++      image = await boundary.toImage(pixelRatio: 1.5);
++    } catch (_) {
++      // Still allow the black-screen reveal if a frame could not be read.
++    }
++    if (!mounted || !_eggActive) {
++      image?.dispose();
++      return;
++    }
++    try {
++      final box = await _eggChannel.invokeListMethod<num>('enter');
++      if (box != null && box.length == 4) {
++        final origin = boundary.localToGlobal(Offset.zero);
++        gear = Rect.fromLTWH(
++          box[0].toDouble() - origin.dx,
++          box[1].toDouble() - origin.dy,
++          box[2].toDouble(),
++          box[3].toDouble(),
++        );
++      }
++    } catch (_) {
++      // The native gear is optional on unsupported hosts.
++    }
++    if (!mounted || !_eggActive) {
++      image?.dispose();
++      return;
++    }
++    setState(() {
++      _eggImage = image;
++      _eggSize = size;
++      _eggGear = gear;
++    });
++    if (image != null) unawaited(_shatter.forward(from: 0));
++  }
++
++  void _removeEggImage() {
++    final old = _eggImage;
++    setState(() => _eggImage = null);
++    if (old != null) {
++      WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
++    }
++  }
++
++  Future<void> _resumeEgg() async {
++    _eggPaused = false;
++    _shatter.stop();
++    _removeEggImage();
++    setState(() {
++      _eggActive = false;
++      _eggSize = Size.zero;
++    });
++    try {
++      await _eggChannel.invokeMethod<void>('restore');
++    } catch (_) {}
++    await _showEggAchievement();
++  }
++
++  Future<void> _showEggAchievement() async {
++    try {
++      final first = await _eggChannel.invokeMethod<bool>('consumeAchievement');
++      if (first == true && mounted) _toast('达成成就：找到彩蛋！');
++    } catch (_) {}
++  }
++
 +  @override
 +  void dispose() {
 +    if (Platform.isAndroid) _updateChannel.setMethodCallHandler(null);
 +    _lifecycle.dispose();
++    _eggImage?.dispose();
++    _shatter.dispose();
 +    _wall.dispose();
 +    super.dispose();
 +  }
@@ -1423,6 +1655,69 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +    }
 +  }
 +
++  Future<void> _editSpeedEndpoint() async {
++    final prefs = await ref.read(sharedPreferencesProvider.future);
++    if (!mounted) return;
++    final ctrl = TextEditingController(
++      text: prefs.getString(_speedUrlKey) ?? '',
++    );
++    final result = await showDialog<String>(
++      context: context,
++      builder: (ctx) => StatefulBuilder(
++        builder: (ctx, change) {
++          final valid = parseSpeedEndpoint(ctrl.text);
++          return AlertDialog(
++            title: const Text('测速网址'),
++            content: TextField(
++              controller: ctrl,
++              keyboardType: TextInputType.url,
++              autocorrect: false,
++              onChanged: (_) => change(() {}),
++              decoration: InputDecoration(
++                hintText: 'https://example.com/test.bin',
++                helperText: '需为直接响应的网址；文件太小只显示响应延迟。',
++                helperMaxLines: 2,
++                errorText: ctrl.text.trim().isNotEmpty && valid == null
++                    ? '请输入有效的 HTTP 或 HTTPS 网址'
++                    : null,
++              ),
++            ),
++            actions: [
++              TextButton(
++                onPressed: () => Navigator.pop(ctx, ''),
++                child: const Text('恢复默认'),
++              ),
++              TextButton(
++                onPressed: () => Navigator.pop(ctx),
++                child: const Text('取消'),
++              ),
++              FilledButton(
++                onPressed: valid == null
++                    ? null
++                    : () => Navigator.pop(ctx, valid.toString()),
++                child: const Text('保存'),
++              ),
++            ],
++          );
++        },
++      ),
++    );
++    unawaited(
++      Future<void>.delayed(const Duration(milliseconds: 350), ctrl.dispose),
++    );
++    if (result == null || !mounted) return;
++    final ok = result.isEmpty
++        ? await prefs.remove(_speedUrlKey)
++        : await prefs.setString(_speedUrlKey, result);
++    if (!mounted) return;
++    if (!ok) {
++      _toast('测速网址未保存，请重试。');
++      return;
++    }
++    setState(() => _manualSpeedResult = null);
++    _toast(result.isEmpty ? '已恢复默认测速网址。' : '测速网址已保存。');
++  }
++
 +  void _test(OutboundInfo? proxy) {
 +    if (proxy == null || proxy.isGroup) {
 +      _toast('先连接 VPN 并选择具体节点，再测速。');
@@ -1430,6 +1725,23 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +    }
 +    unawaited(
 +      _work(() async {
++        final prefs = await ref.read(sharedPreferencesProvider.future);
++        if (!mounted) return;
++        final endpoint = parseSpeedEndpoint(
++          prefs.getString(_speedUrlKey) ?? '',
++        );
++        if (endpoint != null) {
++          if (ref.read(connectionNotifierProvider).valueOrNull?.isConnected !=
++                  true ||
++              !ref.read(ConfigOptions.enableMixedPort)) {
++            _toast('请先连接 VPN，再使用自定义测速网址。');
++            return;
++          }
++          final port = ref.read(ConfigOptions.mixedPort);
++          final result = await measureSpeedEndpoint(endpoint, port);
++          if (mounted) setState(() => _manualSpeedResult = result);
++          return;
++        }
 +        final repo = ref.read(proxyRepositoryProvider);
 +        (await repo.urlTestProxies([
 +          proxy.tag,
@@ -1444,6 +1756,25 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +
 +  @override
 +  Widget build(BuildContext context) {
++    if (_eggActive &&
++        (_eggImage != null || _shatter.isCompleted || _eggSize != Size.zero)) {
++      final image = _eggImage;
++      return Scaffold(
++        backgroundColor: Colors.black,
++        body: SizedBox.expand(
++          child: image == null
++              ? null
++              : CustomPaint(
++                  painter: ScreenShatter(
++                    snapshot: image,
++                    viewport: _eggSize,
++                    progress: _shatter,
++                    gear: _eggGear,
++                  ),
++                ),
++        ),
++      );
++    }
 +    final status = ref.watch(connectionNotifierProvider);
 +    final active = ref.watch(activeProfileProvider).valueOrNull;
 +    final profiles = ref.watch(_profiles).valueOrNull ?? <ProfileEntity>[];
@@ -1456,6 +1787,7 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +        .firstOrNull;
 +    final onlyNode = proxies.length == 1 ? proxies.first : null;
 +    final node = selected ?? onlyNode;
++    final custom = _manualSpeedResult;
 +    final nodeTestDelay = node?.urlTestDelay ?? 0;
 +    final download = node?.downloadSpeed.toInt() ?? 0;
 +    final label = switch (conn) {
@@ -1474,274 +1806,319 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +        ? ref.watch(Preferences.excludeApps).length
 +        : 0;
 +    return Scaffold(
-+      body: Stack(
-+        fit: StackFit.expand,
-+        children: [
-+          SafeArea(
-+            child: Center(
-+              child: ConstrainedBox(
-+                constraints: const BoxConstraints(maxWidth: 560),
-+                child: ListView(
-+                  padding: const EdgeInsets.fromLTRB(22, 30, 22, 32),
-+                  children: [
-+                    Text(
-+                      'THE EPMC',
-+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
-+                        letterSpacing: 5,
-+                        color: _mint,
-+                      ),
-+                    ),
-+                    const SizedBox(height: 12),
-+                    Text(
-+                      'VPN',
-+                      style: Theme.of(context).textTheme.displaySmall?.copyWith(
-+                        fontWeight: FontWeight.w700,
-+                      ),
-+                    ),
-+                    const SizedBox(height: 18),
-+                    Card(
-+                      child: Padding(
-+                        padding: const EdgeInsets.all(18),
-+                        child: Column(
-+                          crossAxisAlignment: CrossAxisAlignment.start,
-+                          children: [
-+                            Row(
++      body: RepaintBoundary(
++        key: _eggBoundary,
++        child: ColoredBox(
++          color: _background,
++          child: Stack(
++            fit: StackFit.expand,
++            children: [
++              SafeArea(
++                child: Center(
++                  child: ConstrainedBox(
++                    constraints: const BoxConstraints(maxWidth: 560),
++                    child: ListView(
++                      padding: const EdgeInsets.fromLTRB(22, 30, 22, 32),
++                      children: [
++                        Text(
++                          'THE EPMC',
++                          style: Theme.of(context).textTheme.labelLarge
++                              ?.copyWith(letterSpacing: 5, color: _mint),
++                        ),
++                        const SizedBox(height: 12),
++                        Align(
++                          alignment: Alignment.centerLeft,
++                          child: GestureDetector(
++                            behavior: HitTestBehavior.opaque,
++                            excludeFromSemantics: true,
++                            onTap: _tapVpnTitle,
++                            child: Text(
++                              'VPN',
++                              style: Theme.of(context).textTheme.displaySmall
++                                  ?.copyWith(fontWeight: FontWeight.w700),
++                            ),
++                          ),
++                        ),
++                        const SizedBox(height: 18),
++                        Card(
++                          child: Padding(
++                            padding: const EdgeInsets.all(18),
++                            child: Column(
++                              crossAxisAlignment: CrossAxisAlignment.start,
 +                              children: [
-+                                Icon(
-+                                  conn?.isConnected == true
-+                                      ? Icons.shield_rounded
-+                                      : Icons.shield_outlined,
-+                                  color: _mint,
++                                Row(
++                                  children: [
++                                    Icon(
++                                      conn?.isConnected == true
++                                          ? Icons.shield_rounded
++                                          : Icons.shield_outlined,
++                                      color: _mint,
++                                    ),
++                                    const SizedBox(width: 10),
++                                    Text(
++                                      label,
++                                      style: Theme.of(
++                                        context,
++                                      ).textTheme.titleMedium,
++                                    ),
++                                  ],
 +                                ),
-+                                const SizedBox(width: 10),
-+                                Text(
-+                                  label,
-+                                  style: Theme.of(
-+                                    context,
-+                                  ).textTheme.titleMedium,
++                                const SizedBox(height: 14),
++                                SizedBox(
++                                  width: double.infinity,
++                                  child: FilledButton(
++                                    onPressed:
++                                        _busy ||
++                                            _breaking != null ||
++                                            conn?.isSwitching == true
++                                        ? null
++                                        : () {
++                                            if (active == null) {
++                                              unawaited(_chooseImport());
++                                              return;
++                                            }
++                                            _animate(conn?.isRunning != true);
++                                            unawaited(
++                                              _work(
++                                                () => ref
++                                                    .read(
++                                                      connectionNotifierProvider
++                                                          .notifier,
++                                                    )
++                                                    .toggleConnection(),
++                                              ),
++                                            );
++                                          },
++                                    child: Text(
++                                      active == null
++                                          ? '先导入节点'
++                                          : conn?.isRunning == true
++                                          ? '断开 VPN'
++                                          : '连接 VPN',
++                                    ),
++                                  ),
 +                                ),
 +                              ],
 +                            ),
-+                            const SizedBox(height: 14),
-+                            SizedBox(
-+                              width: double.infinity,
-+                              child: FilledButton(
-+                                onPressed:
-+                                    _busy ||
-+                                        _breaking != null ||
-+                                        conn?.isSwitching == true
-+                                    ? null
-+                                    : () {
-+                                        if (active == null) {
-+                                          unawaited(_chooseImport());
-+                                          return;
-+                                        }
-+                                        _animate(conn?.isRunning != true);
-+                                        unawaited(
-+                                          _work(
-+                                            () => ref
-+                                                .read(
-+                                                  connectionNotifierProvider
-+                                                      .notifier,
-+                                                )
-+                                                .toggleConnection(),
++                          ),
++                        ),
++                        const SizedBox(height: 10),
++                        Card(
++                          child: Column(
++                            children: [
++                              ListTile(
++                                leading: const Icon(Icons.add_link_rounded),
++                                title: const Text('导入'),
++                                subtitle: const Text('链接、二维码、文件'),
++                                trailing: const Icon(Icons.add_rounded),
++                                onTap: _busy ? null : _chooseImport,
++                              ),
++                              if (profiles.isNotEmpty)
++                                ListTile(
++                                  leading: const Icon(Icons.layers_outlined),
++                                  title: const Text('当前配置'),
++                                  subtitle: Text(
++                                    active?.name ?? '未选中',
++                                    overflow: TextOverflow.ellipsis,
++                                  ),
++                                  trailing: const Icon(
++                                    Icons.swap_horiz_rounded,
++                                  ),
++                                  onTap: () async {
++                                    final id =
++                                        await showModalBottomSheet<String>(
++                                          context: context,
++                                          showDragHandle: true,
++                                          builder: (ctx) => SafeArea(
++                                            child: ListView(
++                                              shrinkWrap: true,
++                                              children: [
++                                                for (final p in profiles)
++                                                  ListTile(
++                                                    title: Text(
++                                                      p.name,
++                                                      maxLines: 1,
++                                                    ),
++                                                    selected:
++                                                        p.id == active?.id,
++                                                    onTap: () => Navigator.pop(
++                                                      ctx,
++                                                      p.id,
++                                                    ),
++                                                  ),
++                                              ],
++                                            ),
 +                                          ),
 +                                        );
-+                                      },
-+                                child: Text(
-+                                  active == null
-+                                      ? '先导入节点'
-+                                      : conn?.isRunning == true
-+                                      ? '断开 VPN'
-+                                      : '连接 VPN',
++                                    if (id != null)
++                                      await _work(() async {
++                                        (await (await _repo)
++                                                .setAsActive(id)
++                                                .run())
++                                            .getOrElse((f) => throw f);
++                                      });
++                                  },
++                                ),
++                              if (proxies.isNotEmpty)
++                                ListTile(
++                                  leading: const Icon(Icons.hub_outlined),
++                                  title: const Text('节点'),
++                                  subtitle: Text(
++                                    node?.tag ?? '选择节点',
++                                    maxLines: 1,
++                                  ),
++                                  onTap: group == null
++                                      ? null
++                                      : () async {
++                                          final tag =
++                                              await showModalBottomSheet<
++                                                String
++                                              >(
++                                                context: context,
++                                                showDragHandle: true,
++                                                builder: (ctx) => SafeArea(
++                                                  child: ListView(
++                                                    shrinkWrap: true,
++                                                    children: [
++                                                      for (final p in proxies)
++                                                        ListTile(
++                                                          title: Text(
++                                                            p.tag,
++                                                            maxLines: 2,
++                                                          ),
++                                                          subtitle:
++                                                              p.urlTestDelay >
++                                                                      0 &&
++                                                                  p.urlTestDelay <
++                                                                      65000
++                                                              ? Text(
++                                                                  '${p.urlTestDelay} ms',
++                                                                )
++                                                              : null,
++                                                          onTap: () =>
++                                                              Navigator.pop(
++                                                                ctx,
++                                                                p.tag,
++                                                              ),
++                                                        ),
++                                                    ],
++                                                  ),
++                                                ),
++                                              );
++                                          if (tag != null)
++                                            await _work(() async {
++                                              (await ref
++                                                      .read(
++                                                        proxyRepositoryProvider,
++                                                      )
++                                                      .selectProxy(
++                                                        group.tag,
++                                                        tag,
++                                                      )
++                                                      .run())
++                                                  .getOrElse((f) => throw f);
++                                            });
++                                        },
++                                ),
++                              ListTile(
++                                leading: const Icon(Icons.speed_rounded),
++                                title: const Text('测速'),
++                                subtitle: custom != null
++                                    ? Text(
++                                        custom.mbps == null
++                                            ? '自定义网址 · ${custom.delayMs} ms'
++                                            : '自定义网址 · ${custom.delayMs} ms · ${custom.mbps!.toStringAsFixed(1)} Mbps',
++                                      )
++                                    : Text(
++                                        [
++                                          nodeTestDelay > 0 &&
++                                                  nodeTestDelay < 65000
++                                              ? '$nodeTestDelay ms'
++                                              : '节点延迟',
++                                          download > 0
++                                              ? '${(download * 8 / 1000000).toStringAsFixed(1)} Mbps'
++                                              : '下载速度',
++                                        ].join('  ·  '),
++                                      ),
++                                trailing: node?.downloadTesting == true
++                                    ? const SizedBox.square(
++                                        dimension: 20,
++                                        child: CircularProgressIndicator(
++                                          strokeWidth: 2,
++                                        ),
++                                      )
++                                    : null,
++                                onTap: _busy ? null : () => _test(node),
++                                onLongPress: _busy ? null : _editSpeedEndpoint,
++                              ),
++                            ],
++                          ),
++                        ),
++                        const SizedBox(height: 10),
++                        Card(
++                          child: Column(
++                            children: [
++                              ListTile(
++                                leading: const Icon(Icons.alt_route_rounded),
++                                title: const Text('分流规则'),
++                                trailing: const Icon(Icons.chevron_right),
++                                onTap: () => Navigator.of(context).push<void>(
++                                  MaterialPageRoute(
++                                    builder: (_) => const _Rules(),
++                                  ),
 +                                ),
 +                              ),
-+                            ),
-+                          ],
-+                        ),
-+                      ),
-+                    ),
-+                    const SizedBox(height: 10),
-+                    Card(
-+                      child: Column(
-+                        children: [
-+                          ListTile(
-+                            leading: const Icon(Icons.add_link_rounded),
-+                            title: const Text('导入'),
-+                            subtitle: const Text('链接、二维码、文件'),
-+                            trailing: const Icon(Icons.add_rounded),
-+                            onTap: _busy ? null : _chooseImport,
-+                          ),
-+                          if (profiles.isNotEmpty)
-+                            ListTile(
-+                              leading: const Icon(Icons.layers_outlined),
-+                              title: const Text('当前配置'),
-+                              subtitle: Text(
-+                                active?.name ?? '未选中',
-+                                overflow: TextOverflow.ellipsis,
-+                              ),
-+                              trailing: const Icon(Icons.swap_horiz_rounded),
-+                              onTap: () async {
-+                                final id = await showModalBottomSheet<String>(
-+                                  context: context,
-+                                  showDragHandle: true,
-+                                  builder: (ctx) => SafeArea(
-+                                    child: ListView(
-+                                      shrinkWrap: true,
-+                                      children: [
-+                                        for (final p in profiles)
-+                                          ListTile(
-+                                            title: Text(p.name, maxLines: 1),
-+                                            selected: p.id == active?.id,
-+                                            onTap: () =>
-+                                                Navigator.pop(ctx, p.id),
-+                                          ),
-+                                      ],
-+                                    ),
++                              ListTile(
++                                leading: const Icon(Icons.apps_rounded),
++                                title: const Text('应用绕过'),
++                                subtitle: Text(
++                                  bypass == 0
++                                      ? '所有应用走当前配置'
++                                      : '$bypass 个应用不走 VPN',
++                                ),
++                                trailing: const Icon(Icons.chevron_right),
++                                onTap: () => Navigator.of(context).push<void>(
++                                  MaterialPageRoute(
++                                    builder: (_) => const _Bypass(),
 +                                  ),
-+                                );
-+                                if (id != null)
-+                                  await _work(() async {
-+                                    (await (await _repo).setAsActive(id).run())
-+                                        .getOrElse((f) => throw f);
-+                                  });
-+                              },
-+                            ),
-+                          if (proxies.isNotEmpty)
-+                            ListTile(
-+                              leading: const Icon(Icons.hub_outlined),
-+                              title: const Text('节点'),
-+                              subtitle: Text(node?.tag ?? '选择节点', maxLines: 1),
-+                              onTap: group == null
-+                                  ? null
-+                                  : () async {
-+                                      final tag =
-+                                          await showModalBottomSheet<String>(
-+                                            context: context,
-+                                            showDragHandle: true,
-+                                            builder: (ctx) => SafeArea(
-+                                              child: ListView(
-+                                                shrinkWrap: true,
-+                                                children: [
-+                                                  for (final p in proxies)
-+                                                    ListTile(
-+                                                      title: Text(
-+                                                        p.tag,
-+                                                        maxLines: 2,
-+                                                      ),
-+                                                      subtitle:
-+                                                          p.urlTestDelay > 0 &&
-+                                                              p.urlTestDelay <
-+                                                                  65000
-+                                                          ? Text(
-+                                                              '${p.urlTestDelay} ms',
-+                                                            )
-+                                                          : null,
-+                                                      onTap: () =>
-+                                                          Navigator.pop(
-+                                                            ctx,
-+                                                            p.tag,
-+                                                          ),
-+                                                    ),
-+                                                ],
-+                                              ),
-+                                            ),
-+                                          );
-+                                      if (tag != null)
-+                                        await _work(() async {
-+                                          (await ref
-+                                                  .read(proxyRepositoryProvider)
-+                                                  .selectProxy(group.tag, tag)
-+                                                  .run())
-+                                              .getOrElse((f) => throw f);
-+                                        });
-+                                    },
-+                            ),
-+                          ListTile(
-+                            leading: const Icon(Icons.speed_rounded),
-+                            title: const Text('测速'),
-+                            subtitle: Text(
-+                              [
-+                                nodeTestDelay > 0 && nodeTestDelay < 65000
-+                                    ? '$nodeTestDelay ms'
-+                                    : '节点延迟',
-+                                download > 0
-+                                    ? '${(download * 8 / 1000000).toStringAsFixed(1)} Mbps'
-+                                    : '下载速度',
-+                              ].join('  ·  '),
-+                            ),
-+                            trailing: node?.downloadTesting == true
-+                                ? const SizedBox.square(
-+                                    dimension: 20,
-+                                    child: CircularProgressIndicator(
-+                                      strokeWidth: 2,
-+                                    ),
-+                                  )
-+                                : null,
-+                            onTap: _busy ? null : () => _test(node),
-+                          ),
-+                        ],
-+                      ),
-+                    ),
-+                    const SizedBox(height: 10),
-+                    Card(
-+                      child: Column(
-+                        children: [
-+                          ListTile(
-+                            leading: const Icon(Icons.alt_route_rounded),
-+                            title: const Text('分流规则'),
-+                            trailing: const Icon(Icons.chevron_right),
-+                            onTap: () => Navigator.of(context).push<void>(
-+                              MaterialPageRoute(builder: (_) => const _Rules()),
-+                            ),
-+                          ),
-+                          ListTile(
-+                            leading: const Icon(Icons.apps_rounded),
-+                            title: const Text('应用绕过'),
-+                            subtitle: Text(
-+                              bypass == 0 ? '所有应用走当前配置' : '$bypass 个应用不走 VPN',
-+                            ),
-+                            trailing: const Icon(Icons.chevron_right),
-+                            onTap: () => Navigator.of(context).push<void>(
-+                              MaterialPageRoute(
-+                                builder: (_) => const _Bypass(),
++                                ),
 +                              ),
-+                            ),
++                            ],
 +                          ),
-+                        ],
-+                      ),
++                        ),
++                      ],
 +                    ),
-+                  ],
++                  ),
 +                ),
 +              ),
-+            ),
-+          ),
-+          if (_breaking != null)
-+            IgnorePointer(
-+              child: Semantics(
-+                liveRegion: true,
-+                label: _breaking == true ? '正在请求连接 VPN' : '正在请求断开 VPN',
-+                child: Opacity(
-+                  opacity: .5,
-+                  child: ColoredBox(
-+                    color: Colors.black,
-+                    child: Center(
-+                      child: LayoutBuilder(
-+                        builder: (context, c) => SizedBox(
-+                          width: math.min(c.maxWidth * .96, 650.0),
-+                          height: math.min(c.maxHeight * .64, 390.0),
-+                          child: FittedBox(
-+                            fit: BoxFit.contain,
-+                            child: BrickWall(progress: _wall),
++              if (_breaking != null)
++                IgnorePointer(
++                  child: Semantics(
++                    liveRegion: true,
++                    label: _breaking == true ? '正在请求连接 VPN' : '正在请求断开 VPN',
++                    child: Opacity(
++                      opacity: .5,
++                      child: ColoredBox(
++                        color: Colors.black,
++                        child: Center(
++                          child: LayoutBuilder(
++                            builder: (context, c) => SizedBox(
++                              width: math.min(c.maxWidth * .96, 650.0),
++                              height: math.min(c.maxHeight * .64, 390.0),
++                              child: FittedBox(
++                                fit: BoxFit.contain,
++                                child: BrickWall(progress: _wall),
++                              ),
++                            ),
 +                          ),
 +                        ),
 +                      ),
 +                    ),
 +                  ),
 +                ),
-+              ),
-+            ),
-+        ],
++            ],
++          ),
++        ),
 +      ),
 +    );
 +  }
@@ -2080,6 +2457,7 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +class _BypassState extends ConsumerState<_Bypass> {
 +  late final Set<String> _checked = ref.read(Preferences.excludeApps).toSet();
 +  String _search = '';
++  AppRegion? _region;
 +  bool _saving = false;
 +
 +  @override
@@ -2137,18 +2515,43 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +                ),
 +              ),
 +            ),
++            Padding(
++              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
++              child: Align(
++                alignment: Alignment.centerLeft,
++                child: Wrap(
++                  spacing: 8,
++                  children: [
++                    for (final entry in const <(String, AppRegion?)>[
++                      ('全部', null),
++                      ('大陆应用', AppRegion.mainland),
++                      ('国际应用', AppRegion.international),
++                      ('未识别', AppRegion.unknown),
++                    ])
++                      ChoiceChip(
++                        label: Text(entry.$1),
++                        selected: _region == entry.$2,
++                        onSelected: (_) => setState(() => _region = entry.$2),
++                      ),
++                  ],
++                ),
++              ),
++            ),
 +            Expanded(
 +              child: apps.when(
 +                loading: () => const Center(child: CircularProgressIndicator()),
 +                error: (_, _) => const Center(child: Text('无法读取应用列表。')),
 +                data: (all) {
-+                  final show = all
-+                      .where(
-+                        (x) =>
-+                            x.name.toLowerCase().contains(_search) ||
-+                            x.id.toLowerCase().contains(_search),
-+                      )
-+                      .toList();
++                  final show = all.where((x) {
++                    final matchesSearch =
++                        x.name.toLowerCase().contains(_search) ||
++                        x.id.toLowerCase().contains(_search);
++                    return matchesSearch &&
++                        (_region == null || regionForPackage(x.id) == _region);
++                  }).toList();
++                  if (show.isEmpty) {
++                    return const Center(child: Text('没有符合条件的应用'));
++                  }
 +                  return ListView.builder(
 +                    itemCount: show.length,
 +                    itemBuilder: (_, i) {
@@ -2491,19 +2894,6 @@ diff -ruN a/lib/features/route_rules/notifier/rules_notifier.dart b/lib/features
        return false;
      }
    }
-diff -ruN a/pubspec.yaml b/pubspec.yaml
---- a/pubspec.yaml
-+++ b/pubspec.yaml
-@@ -176,9 +176,6 @@
-     - assets/images/tray_icon_connected_dark.png
-     - assets/images/tray_icon_disconnected.ico
-     - assets/images/tray_icon_disconnected.png
--    - assets/images/connect_norouz.PNG
--    - assets/images/disconnect_norouz.PNG
--    - assets/images/world_map.png
-     - assets/images/source/ic_launcher_border.png
- 
-   fonts:
 diff -ruN a/test/epmc_brick_wall_test.dart b/test/epmc_brick_wall_test.dart
 --- /dev/null
 +++ b/test/epmc_brick_wall_test.dart
@@ -2729,4 +3119,477 @@ diff -ruN a/test/epmc_release_checks.dart b/test/epmc_release_checks.dart
 +  );
 +  check(parseEpmcRelease([], '2.1.0') == null, 'ignores invalid payload');
 +  print('The EPMC release checks passed.');
++}
+diff -ruN a/lib/epmc/screen_shatter.dart b/lib/epmc/screen_shatter.dart
+--- /dev/null
++++ b/lib/epmc/screen_shatter.dart
+@@ -0,0 +1,176 @@
++import 'dart:math' as math;
++import 'dart:ui' as ui;
++
++import 'package:flutter/material.dart';
++
++/// Animates the rendered VPN page itself, not a stock overlay.
++class ScreenShatter extends CustomPainter {
++  ScreenShatter({
++    required this.snapshot,
++    required this.viewport,
++    required this.progress,
++    this.gear,
++  }) : super(repaint: progress) {
++    final random = math.Random(816);
++    const cols = 7;
++    const rows = 12;
++    final grid = [
++      for (var y = 0; y <= rows; y++)
++        [
++          for (var x = 0; x <= cols; x++)
++            Offset(
++              viewport.width /
++                  cols *
++                  (x +
++                      (x == 0 || x == cols
++                          ? 0
++                          : (random.nextDouble() - .5) * .57)),
++              viewport.height /
++                  rows *
++                  (y +
++                      (y == 0 || y == rows
++                          ? 0
++                          : (random.nextDouble() - .5) * .57)),
++            ),
++        ],
++    ];
++    for (var y = 0; y < rows; y++) {
++      for (var x = 0; x < cols; x++) {
++        final a = grid[y][x];
++        final b = grid[y][x + 1];
++        final c = grid[y + 1][x + 1];
++        final d = grid[y + 1][x];
++        void add(Offset a, Offset b, Offset c) {
++          final center = (a + b + c) / 3;
++          final path = Path()..addPolygon([a, b, c], true);
++          _shards.add((
++            path: path,
++            center: center,
++            bounds: path.getBounds(),
++            spin: (random.nextDouble() - .5) * 1.6,
++            speed: .8 + random.nextDouble() * .5,
++          ));
++        }
++
++        if ((x + y).isEven) {
++          add(a, b, c);
++          add(a, c, d);
++        } else {
++          add(a, b, d);
++          add(b, c, d);
++        }
++      }
++    }
++  }
++
++  final ui.Image snapshot;
++  final Size viewport;
++  final Animation<double> progress;
++  final Rect? gear;
++  late final _shards =
++      <({Path path, Offset center, Rect bounds, double spin, double speed})>[];
++
++  @override
++  void paint(Canvas canvas, Size size) {
++    final full = Offset.zero & size;
++    final source = Rect.fromLTWH(
++      0,
++      0,
++      snapshot.width.toDouble(),
++      snapshot.height.toDouble(),
++    );
++    final t = progress.value;
++    canvas.drawRect(full, Paint()..color = Colors.black);
++    if (t >= 1 || size.isEmpty || viewport.isEmpty) return;
++    canvas.save();
++    canvas.scale(size.width / viewport.width, size.height / viewport.height);
++    final dest = Offset.zero & viewport;
++    final shade = (t * 3.0).clamp(0.0, 1.0).toDouble();
++    final fade = 1 - ((t - .27) / .73).clamp(0.0, 1.0).toDouble();
++    final move = Curves.easeInQuad.transform(t);
++    final s = 1 - shade;
++    final grey = ui.ColorFilter.matrix([
++      .2126 * shade + s,
++      .7152 * shade,
++      .0722 * shade,
++      0,
++      0,
++      .2126 * shade,
++      .7152 * shade + s,
++      .0722 * shade,
++      0,
++      0,
++      .2126 * shade,
++      .7152 * shade,
++      .0722 * shade + s,
++      0,
++      0,
++      0,
++      0,
++      0,
++      fade,
++      0,
++    ]);
++    final gearRect = gear;
++    void drawGear() {
++      if (gearRect == null) return;
++      final center = gearRect.center;
++      final fill = Paint()..color = const Color(0xfffbfcff);
++      canvas.drawCircle(center, gearRect.shortestSide / 2, fill);
++      final cog = Paint()..color = const Color(0xff27354a);
++      final r = gearRect.shortestSide * .17;
++      canvas.drawCircle(center, r, cog);
++      for (var i = 0; i < 8; i++) {
++        canvas.save();
++        canvas.translate(center.dx, center.dy);
++        canvas.rotate(i * math.pi / 4);
++        canvas.drawRRect(
++          RRect.fromRectAndRadius(
++            Rect.fromLTWH(-r * .24, -r * 1.24, r * .48, r * .67),
++            Radius.circular(r * .10),
++          ),
++          cog,
++        );
++        canvas.restore();
++      }
++      canvas.drawCircle(center, r * .41, fill);
++    }
++
++    if (t == 0) {
++      canvas.drawImageRect(snapshot, source, dest, Paint());
++      drawGear();
++    } else {
++      final paint = Paint()..colorFilter = grey;
++      for (final shard in _shards) {
++        final c = shard.center;
++        canvas.save();
++        canvas.translate(
++          (c.dx - viewport.width * .5) * move * shard.speed,
++          ((c.dy - viewport.height * .37) * .40 + viewport.height * .20) *
++              move *
++              shard.speed,
++        );
++        canvas.translate(c.dx, c.dy);
++        canvas.rotate(shard.spin * move);
++        canvas.scale(1 - move * .13);
++        canvas.translate(-c.dx, -c.dy);
++        canvas.clipPath(shard.path);
++        canvas.drawImageRect(snapshot, source, dest, paint);
++        if (gearRect != null && gearRect.overlaps(shard.bounds)) {
++          canvas.saveLayer(shard.bounds, paint);
++          drawGear();
++          canvas.restore();
++        }
++        canvas.restore();
++      }
++    }
++    canvas.restore();
++  }
++
++  @override
++  bool shouldRepaint(ScreenShatter oldDelegate) =>
++      snapshot != oldDelegate.snapshot ||
++      progress != oldDelegate.progress ||
++      viewport != oldDelegate.viewport ||
++      gear != oldDelegate.gear;
++}
+diff -ruN a/lib/epmc/app_regions.dart b/lib/epmc/app_regions.dart
+--- /dev/null
++++ b/lib/epmc/app_regions.dart
+@@ -0,0 +1,124 @@
++enum AppRegion { mainland, international, unknown }
++
++/// Match package IDs, not display names or Android language settings.
++AppRegion regionForPackage(String packageId) {
++  final id = packageId.trim().toLowerCase();
++  bool match(Set<String> prefixes) =>
++      prefixes.any((prefix) => id == prefix || id.startsWith('$prefix.'));
++  // Closely related mainland and overseas apps can have different package IDs.
++  if (match(const {
++    'com.ss.android.ugc.trill',
++    'com.zhiliaoapp.musically',
++    'com.kwai.video',
++    'com.shopee',
++    'com.alibaba.aliexpresshd',
++    'com.alibaba.intl.android.apps.poseidon',
++    'com.einnovation.temu',
++    'com.transsion.phoenix',
++    'com.inshot',
++    'com.lemon.lvoverseas',
++    'com.tencent.ig',
++    'com.tencent.mobileqqi',
++    'com.dts.freefireth',
++    'com.viber.voip',
++    'com.opera',
++    'com.google',
++    'com.android.chrome',
++    'com.microsoft',
++    'com.facebook',
++    'com.instagram',
++    'com.whatsapp',
++    'org.telegram',
++    'com.discord',
++    'com.reddit',
++    'com.twitter.android',
++    'com.linkedin',
++    'com.snapchat',
++    'org.thoughtcrime.securesms',
++    'com.spotify',
++    'com.netflix',
++    'com.amazon',
++    'com.ebay.mobile',
++    'com.booking',
++    'com.airbnb.android',
++    'com.ubercab',
++    'com.duolingo',
++    'com.openai',
++    'com.anthropic',
++    'com.github',
++    'com.dropbox',
++    'us.zoom',
++    'jp.naver.line.android',
++    'org.mozilla',
++    'com.brave.browser',
++    'com.paypal',
++    'com.nordvpn',
++  })) {
++    return AppRegion.international;
++  }
++  if (match(const {
++    'com.tencent.mm',
++    'com.tencent.mobileqq',
++    'com.tencent.qqlive',
++    'com.tencent.wework',
++    'com.tencent.mtt',
++    'com.tencent.karaoke',
++    'com.tencent.qqmusic',
++    'com.tencent.androidqqmail',
++    'com.tencent.tmgp',
++    'com.ss.android.ugc.aweme',
++    'com.ss.android.article.news',
++    'com.ss.android.ugc.livelite',
++    'com.gotokeep.keep',
++    'com.xingin.xhs',
++    'com.sina.weibo',
++    'tv.danmaku.bili',
++    'com.smile.gifmaker',
++    'com.kuaishou.nebula',
++    'com.taobao',
++    'com.tmall',
++    'com.eg.android.alipaygphone',
++    'com.alibaba.android.rimet',
++    'com.jingdong.app.mall',
++    'com.xunmeng.pinduoduo',
++    'com.sankuai.meituan',
++    'com.dianping.v1',
++    'me.ele',
++    'com.baidu',
++    'com.autonavi.minimap',
++    'com.sdu.didi.psnger',
++    'com.sina',
++    'com.netease',
++    'com.youku',
++    'com.qiyi.video',
++    'com.hunantv.imgo.activity',
++    'com.kugou',
++    'com.kuwo',
++    'com.ximalaya.ting.android',
++    'com.jianshu',
++    'com.zhihu',
++    'com.douban',
++    'com.xiachufang',
++    'com.qidian.qdreader',
++    'com.mobileticket',
++    'com.cmbchina.ccd.pluto.cmbactivity',
++    'com.unionpay',
++    'com.chinamworld.main',
++    'cn.com.spdb.mobilebank',
++    'com.icbc',
++    'com.chinamobile',
++    'com.sinovatech.unicom.ui',
++    'com.ct.client',
++    'com.sf.activity',
++    'com.cainiao.wireless',
++    'com.lemon.lv',
++    'com.larus.nova',
++    'com.deepseek.chat',
++    'com.alibaba.tongyi',
++    'com.iflytek',
++    'com.wuba',
++  })) {
++    return AppRegion.mainland;
++  }
++  return AppRegion.unknown;
++}
+diff -ruN a/test/epmc_app_region_checks.dart b/test/epmc_app_region_checks.dart
+--- /dev/null
++++ b/test/epmc_app_region_checks.dart
+@@ -0,0 +1,20 @@
++import '../lib/epmc/app_regions.dart';
++
++void main() {
++  for (final (id, expected) in [
++    ('com.tencent.mm', AppRegion.mainland),
++    ('com.taobao.taobao', AppRegion.mainland),
++    ('com.ss.android.ugc.aweme', AppRegion.mainland),
++    ('com.zhiliaoapp.musically', AppRegion.international),
++    ('com.tencent.ig', AppRegion.international),
++    ('com.google.android.youtube', AppRegion.international),
++    ('com.lemon.lvoverseas', AppRegion.international),
++    ('com.lemon.lv', AppRegion.mainland),
++    ('com.tencent.mmfake', AppRegion.unknown),
++    ('com.android.settings', AppRegion.unknown),
++  ]) {
++    if (regionForPackage(id) != expected)
++      throw StateError('Unexpected region for $id');
++  }
++  print('The EPMC package filter checks passed.');
++}
+diff -ruN a/test/epmc_screen_shatter_test.dart b/test/epmc_screen_shatter_test.dart
+--- /dev/null
++++ b/test/epmc_screen_shatter_test.dart
+@@ -0,0 +1,39 @@
++import 'dart:ui' as ui;
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:hiddify/epmc/screen_shatter.dart';
++
++void main() {
++  testWidgets('real snapshot paints, shatters, and goes black', (tester) async {
++    const size = Size(200, 360);
++    final picture = ui.PictureRecorder();
++    final canvas = Canvas(picture);
++    canvas.drawRect(Offset.zero & size, Paint()..color = Colors.red);
++    final still = picture.endRecording();
++    final snapshot = still.toImageSync(200, 360);
++    final progress = AnimationController(vsync: tester);
++    final widget = RepaintBoundary(
++      child: Center(
++        child: CustomPaint(
++          size: size,
++          painter: ScreenShatter(
++            snapshot: snapshot,
++            viewport: size,
++            progress: progress,
++            gear: const Rect.fromLTWH(90, 26, 38, 38),
++          ),
++        ),
++      ),
++    );
++    await tester.pumpWidget(widget);
++    for (final p in [0.0, .3, .75, 1.0]) {
++      progress.value = p;
++      await tester.pump();
++      expect(tester.takeException(), isNull);
++    }
++    await tester.pumpWidget(const SizedBox.shrink());
++    progress.dispose();
++    snapshot.dispose();
++    still.dispose();
++  });
++}
+diff -ruN a/lib/epmc/speed_endpoint.dart b/lib/epmc/speed_endpoint.dart
+--- /dev/null
++++ b/lib/epmc/speed_endpoint.dart
+@@ -0,0 +1,66 @@
++import 'dart:io';
++import 'dart:math' as math;
++
++Uri? parseSpeedEndpoint(String input) {
++  final trimmed = input.trim();
++  if (trimmed.length > 2048 || trimmed.contains(RegExp(r'\s'))) return null;
++  try {
++    final uri = Uri.tryParse(trimmed);
++    if (uri == null ||
++        !uri.hasAuthority ||
++        uri.host.isEmpty ||
++        uri.authority.contains('@') ||
++        uri.hasFragment ||
++        (uri.scheme != 'https' && uri.scheme != 'http') ||
++        uri.port < 1 ||
++        uri.port > 65535)
++      return null;
++    return uri;
++  } catch (_) {
++    return null;
++  }
++}
++
++Future<({int delayMs, double? mbps})> measureSpeedEndpoint(
++  Uri uri,
++  int mixedPort,
++) async {
++  if (mixedPort < 1 || mixedPort > 65535) {
++    throw const HttpException('Local proxy unavailable');
++  }
++  const timeout = Duration(seconds: 14);
++  final client = HttpClient()
++    ..connectionTimeout = const Duration(seconds: 7)
++    ..autoUncompress = false
++    ..findProxy = ((_) => 'PROXY 127.0.0.1:$mixedPort');
++  Future<({int delayMs, double? mbps})> run() async {
++    final watch = Stopwatch()..start();
++    final request = await client.getUrl(uri);
++    request.followRedirects = false;
++    request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
++    final response = await request.close();
++    if (response.statusCode < 200 || response.statusCode >= 300) {
++      throw const HttpException('Speed URL needs a direct 2xx response');
++    }
++    final delay = watch.elapsedMilliseconds;
++    final body = Stopwatch()..start();
++    var bytes = 0;
++    const cap = 2 * 1024 * 1024;
++    await for (final part in response) {
++      bytes += math.min(part.length, cap - bytes);
++      if (bytes >= cap) break;
++    }
++    return (
++      delayMs: delay,
++      mbps: bytes < 65536
++          ? null
++          : bytes * 8 / math.max(body.elapsedMicroseconds, 1000),
++    );
++  }
++
++  try {
++    return await run().timeout(timeout);
++  } finally {
++    client.close(force: true);
++  }
++}
+diff -ruN a/test/epmc_speed_endpoint_checks.dart b/test/epmc_speed_endpoint_checks.dart
+--- /dev/null
++++ b/test/epmc_speed_endpoint_checks.dart
+@@ -0,0 +1,24 @@
++import '../lib/epmc/speed_endpoint.dart';
++
++void main() {
++  final valid = parseSpeedEndpoint(' https://example.com:8443/test.bin?x=1 ');
++  if (valid?.host != 'example.com' ||
++      valid?.port != 8443 ||
++      valid?.query != 'x=1') {
++    throw StateError('Valid custom URLs must preserve port and query');
++  }
++  for (final value in [
++    '',
++    'example.com',
++    'file:///tmp/test',
++    'ftp://example.com/file',
++    'https://a:b@example.com/file',
++    'https://example.com/a#b',
++    'https://a.example/a b',
++    'http://example.com:99999/a',
++  ]) {
++    if (parseSpeedEndpoint(value) != null)
++      throw StateError('Accepted invalid URL: $value');
++  }
++  print('The EPMC custom speed address checks passed.');
 +}
