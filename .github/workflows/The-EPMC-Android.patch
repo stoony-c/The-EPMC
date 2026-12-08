@@ -1007,7 +1007,7 @@ diff -ruN a/lib/epmc/brick_wall.dart b/lib/epmc/brick_wall.dart
 diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 --- /dev/null
 +++ b/lib/epmc/epmc_lite.dart
-@@ -0,0 +1,1028 @@
+@@ -0,0 +1,1068 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:io';
@@ -1018,6 +1018,7 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +import 'package:flutter/services.dart';
 +import 'package:hiddify/core/preferences/general_preferences.dart';
 +import 'package:hiddify/epmc/brick_wall.dart';
++import 'package:hiddify/epmc/release_check.dart';
 +import 'package:hiddify/features/app_based_routing/model/per_app_proxy_mode.dart';
 +import 'package:hiddify/features/connection/model/connection_status.dart';
 +import 'package:hiddify/features/connection/notifier/connection_notifier.dart';
@@ -1037,6 +1038,8 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +import 'package:hooks_riverpod/hooks_riverpod.dart';
 +import 'package:installed_apps/installed_apps.dart';
 +import 'package:mobile_scanner/mobile_scanner.dart';
++import 'package:package_info_plus/package_info_plus.dart';
++import 'package:url_launcher/url_launcher.dart';
 +
 +const _mint = Color(0xff78e6bd);
 +const _background = Color(0xff121a19);
@@ -1109,6 +1112,43 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +        unawaited(ref.read(hiddifyCoreServiceProvider).init());
 +      },
 +    );
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (mounted && Platform.isAndroid) unawaited(_checkVersion());
++    });
++  }
++
++  Future<void> _checkVersion() async {
++    final String installed;
++    try {
++      installed = (await PackageInfo.fromPlatform()).version;
++    } catch (_) {
++      return;
++    }
++    final release = await checkEpmcRelease(installed);
++    if (!mounted || release == null) return;
++    _offerUpdate(release);
++  }
++
++  void _offerUpdate(EpmcRelease release) {
++    ScaffoldMessenger.of(context).showSnackBar(
++      SnackBar(
++        content: Text('发现新版 The EPMC ${release.version}'),
++        duration: const Duration(seconds: 10),
++        action: SnackBarAction(
++          label: '下载更新',
++          onPressed: () => unawaited(_openUpdate(release.download)),
++        ),
++      ),
++    );
++  }
++
++  Future<void> _openUpdate(Uri uri) async {
++    try {
++      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
++    } catch (_) {
++      // Fall back to a visible error instead of failing the main screen.
++    }
++    if (mounted) _toast('无法打开 GitHub 下载链接，请稍后重试。');
 +  }
 +
 +  @override
@@ -2411,4 +2451,163 @@ diff -ruN a/test/epmc_brick_wall_test.dart b/test/epmc_brick_wall_test.dart
 +      controller.dispose();
 +    },
 +  );
++}
+diff -ruN a/lib/epmc/release_check.dart b/lib/epmc/release_check.dart
+--- /dev/null
++++ b/lib/epmc/release_check.dart
+@@ -0,0 +1,86 @@
++import 'dart:convert';
++import 'dart:io';
++
++const epmcReleaseRepo = 'stoony-c/The-EPMC';
++
++class EpmcRelease {
++  const EpmcRelease(this.version, this.download);
++  final String version;
++  final Uri download;
++}
++
++List<int>? _parts(String value) {
++  final match = RegExp(
++    r'^v?(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$',
++  ).firstMatch(value);
++  if (match == null) return null;
++  return [for (var i = 1; i <= 3; i++) int.parse(match.group(i)!)];
++}
++
++EpmcRelease? parseEpmcRelease(Object? payload, String installed) {
++  if (payload is! Map ||
++      payload['draft'] != false ||
++      payload['prerelease'] != false)
++    return null;
++  final tag = payload['tag_name'];
++  final old = _parts(installed);
++  final next = tag is String ? _parts(tag) : null;
++  if (tag is! String || !tag.startsWith('v') || old == null || next == null)
++    return null;
++  var ordering = 0;
++  for (var i = 0; i < 3 && ordering == 0; i++) {
++    ordering = next[i].compareTo(old[i]);
++  }
++  if (ordering <= 0) return null;
++  final version = next.join('.');
++  final name = 'The-EPMC-$version-Lite-arm64.apk';
++  final expected = Uri.https(
++    'github.com',
++    '/$epmcReleaseRepo/releases/download/$tag/$name',
++  );
++  final assets = payload['assets'];
++  if (assets is! List) return null;
++  for (final asset in assets) {
++    if (asset is Map &&
++        asset['name'] == name &&
++        asset['state'] == 'uploaded' &&
++        asset['browser_download_url'] == expected.toString()) {
++      return EpmcRelease(version, expected);
++    }
++  }
++  return null;
++}
++
++Future<EpmcRelease?> checkEpmcRelease(String installed) async {
++  const timeout = Duration(seconds: 5);
++  final client = HttpClient()..connectionTimeout = timeout;
++  Future<EpmcRelease?> fetch() async {
++    final request = await client.getUrl(
++      Uri.https('api.github.com', '/repos/$epmcReleaseRepo/releases/latest'),
++    );
++    request.followRedirects = false;
++    request.headers.set(
++      HttpHeaders.acceptHeader,
++      'application/vnd.github+json',
++    );
++    request.headers.set(HttpHeaders.userAgentHeader, 'The-EPMC-Android');
++    final response = await request.close();
++    if (response.statusCode != HttpStatus.ok) return null;
++    const limit = 256 * 1024;
++    final data = <int>[];
++    await for (final chunk in response) {
++      if (data.length + chunk.length > limit) return null;
++      data.addAll(chunk);
++    }
++    return parseEpmcRelease(jsonDecode(utf8.decode(data)), installed);
++  }
++
++  try {
++    return await fetch().timeout(timeout);
++  } catch (_) {
++    // A blocked network, rate limit, or unavailable GitHub must not block launch.
++    return null;
++  } finally {
++    client.close(force: true);
++  }
++}
+diff -ruN a/test/epmc_release_checks.dart b/test/epmc_release_checks.dart
+--- /dev/null
++++ b/test/epmc_release_checks.dart
+@@ -0,0 +1,65 @@
++import '../lib/epmc/release_check.dart';
++
++void check(bool condition, String message) {
++  if (!condition) throw StateError(message);
++}
++
++void main() {
++  const asset = 'The-EPMC-2.10.0-Lite-arm64.apk';
++  const url =
++      'https://github.com/stoony-c/The-EPMC/releases/download/v2.10.0/$asset';
++  Map<String, Object> make({
++    String link = url,
++    String name = asset,
++    String state = 'uploaded',
++    bool draft = false,
++    bool pre = false,
++    String tag = 'v2.10.0',
++  }) => {
++    'tag_name': tag,
++    'draft': draft,
++    'prerelease': pre,
++    'assets': [
++      {'name': name, 'state': state, 'browser_download_url': link},
++    ],
++  };
++  final valid = parseEpmcRelease(make(), '2.9.9');
++  check(
++    valid?.version == '2.10.0' && valid?.download.toString() == url,
++    'accepts only correctly versioned official APK',
++  );
++  check(parseEpmcRelease(make(), '2.10.0') == null, 'ignores same version');
++  check(parseEpmcRelease(make(), '3.0.0') == null, 'ignores downgrade');
++  check(parseEpmcRelease(make(), 'bad') == null, 'invalid current version');
++  check(
++    parseEpmcRelease(make(pre: true), '2.1.0') == null,
++    'ignores prerelease',
++  );
++  check(parseEpmcRelease(make(draft: true), '2.1.0') == null, 'ignores draft');
++  check(
++    parseEpmcRelease(make(tag: 'v2.10.0-rc.1'), '2.1.0') == null,
++    'ignores suffixed tag',
++  );
++  check(
++    parseEpmcRelease(
++          make(link: url.replaceFirst('github.com', 'example.org')),
++          '2.1.0',
++        ) ==
++        null,
++    'blocks unrelated host',
++  );
++  check(
++    parseEpmcRelease(make(link: '$url?redirect=1'), '2.1.0') == null,
++    'rejects modified URL',
++  );
++  check(
++    parseEpmcRelease(make(name: 'candidate.apk'), '2.1.0') == null,
++    'ignores unapproved assets',
++  );
++  check(
++    parseEpmcRelease(make(state: 'new'), '2.1.0') == null,
++    'ignores incomplete uploads',
++  );
++  check(parseEpmcRelease([], '2.1.0') == null, 'ignores invalid payload');
++  print('The EPMC release checks passed.');
 +}

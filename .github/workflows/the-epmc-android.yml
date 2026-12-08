@@ -23,7 +23,7 @@ jobs:
       - name: Apply published source changes
         run: |
           set -euo pipefail
-          printf '%s  %s\n' da88556dee2deafb12745c7bf2d8674634cc35ba992dbef8ba6617250f9c4c47 fork-source/.github/workflows/The-EPMC-Android.patch | sha256sum -c -
+          printf '%s  %s\n' 80ab17babd54b44a6eab6a008c3418807d0bee3d6ed96afb6db4e7b955cb8cfa fork-source/.github/workflows/The-EPMC-Android.patch | sha256sum -c -
           cd source
           git apply --check ../fork-source/.github/workflows/The-EPMC-Android.patch
           git apply ../fork-source/.github/workflows/The-EPMC-Android.patch
@@ -43,13 +43,16 @@ jobs:
       - name: Prepare published upstream Android core
         working-directory: source
         run: make android-apk-prepare
+      - name: Test the GitHub release checker
+        working-directory: source
+        run: dart --disable-dart-dev test/epmc_release_checks.dart
       - name: Test the one-second brick animation
         working-directory: source
         run: flutter test test/epmc_brick_wall_test.dart
       - name: Build lightweight Android APK
         working-directory: source
         run: |
-          flutter build apk --release --target-platform android-arm64 --split-per-abi -t lib/main_lite.dart --build-name 2.1.1 \
+          flutter build apk --release --target-platform android-arm64 --split-per-abi -t lib/main_lite.dart --build-name 2.1.2 \
             --build-number "$((1000 + GITHUB_RUN_NUMBER))" \
             --dart-define="VPS_RELEASE_REPOSITORY=$GITHUB_REPOSITORY"
           mkdir -p ../out
@@ -57,8 +60,8 @@ jobs:
           test -s "$apk"
           unzip -Z1 "$apk" | awk -F/ '$1=="lib" && NF > 2 {print $2}' | sort -u | grep -x arm64-v8a
           test "$(unzip -Z1 "$apk" | awk -F/ '$1=="lib" && NF>2 {print $2}' | sort -u | wc -l)" -eq 1
-          cp "$apk" ../out/The-EPMC-2.1.1-arm64-Candidate.apk
+          cp "$apk" ../out/The-EPMC-2.1.2-arm64-Candidate.apk
       - uses: actions/upload-artifact@v7
         with:
           name: The-EPMC-Lite-ARM64-Candidate
-          path: out/The-EPMC-2.1.1-arm64-Candidate.apk
+          path: out/The-EPMC-2.1.2-arm64-Candidate.apk
