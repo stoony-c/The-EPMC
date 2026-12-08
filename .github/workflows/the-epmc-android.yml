@@ -23,7 +23,7 @@ jobs:
       - name: Apply published source changes
         run: |
           set -euo pipefail
-          printf '%s  %s\n' c581fb6f3022c0586eeafd4b9e67bc1f829912c47215740f6eb6aaf1a1eaaa42 fork-source/.github/workflows/The-EPMC-Android.patch | sha256sum -c -
+          printf '%s  %s\n' d127d8dfc254a041b8d8e1f1ff4b78dbb86aa8a90675083d3d55e0e935b353a0 fork-source/.github/workflows/The-EPMC-Android.patch | sha256sum -c -
           cd source
           git apply --check ../fork-source/.github/workflows/The-EPMC-Android.patch
           git apply ../fork-source/.github/workflows/The-EPMC-Android.patch
@@ -46,6 +46,11 @@ jobs:
       - name: Test the GitHub release checker
         working-directory: source
         run: dart --disable-dart-dev test/epmc_release_checks.dart
+      - name: Test in-app update download validation
+        working-directory: source
+        run: |
+          flutter pub get
+          dart --disable-dart-dev test/epmc_update_download_checks.dart
       - name: Test application filters
         working-directory: source
         run: dart --disable-dart-dev test/epmc_app_region_checks.dart
@@ -61,7 +66,7 @@ jobs:
       - name: Build lightweight Android APK
         working-directory: source
         run: |
-          flutter build apk --release --target-platform android-arm64 --split-per-abi -t lib/main_lite.dart --build-name 2.1.3 \
+          flutter build apk --release --target-platform android-arm64 --split-per-abi -t lib/main_lite.dart --build-name 2.1.4 \
             --build-number "$((1000 + GITHUB_RUN_NUMBER))" \
             --dart-define="VPS_RELEASE_REPOSITORY=$GITHUB_REPOSITORY"
           mkdir -p ../out
@@ -69,8 +74,8 @@ jobs:
           test -s "$apk"
           unzip -Z1 "$apk" | awk -F/ '$1=="lib" && NF > 2 {print $2}' | sort -u | grep -x arm64-v8a
           test "$(unzip -Z1 "$apk" | awk -F/ '$1=="lib" && NF>2 {print $2}' | sort -u | wc -l)" -eq 1
-          cp "$apk" ../out/The-EPMC-2.1.3-arm64-Candidate.apk
+          cp "$apk" ../out/The-EPMC-2.1.4-arm64-Candidate.apk
       - uses: actions/upload-artifact@v7
         with:
           name: The-EPMC-Lite-ARM64-Candidate
-          path: out/The-EPMC-2.1.3-arm64-Candidate.apk
+          path: out/The-EPMC-2.1.4-arm64-Candidate.apk

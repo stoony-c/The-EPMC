@@ -4401,3 +4401,2346 @@ diff -ruN a/android/app/src/main/java/com/hiddify/hiddify/EpmcAchievement.java b
 +        }
 +    }
 +}
+diff -ruN upstream-clean/hiddify-app-5.9.15/lib/epmc/epmc_lite.dart hiddify-app-5.9.15/lib/epmc/epmc_lite.dart
+--- /dev/null
++++ hiddify-app-5.9.15/lib/epmc/epmc_lite.dart
+@@ -0,0 +1,2028 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++import 'dart:math' as math;
++import 'dart:ui' as ui;
++
++import 'package:file_picker/file_picker.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter/rendering.dart';
++import 'package:hiddify/core/preferences/general_preferences.dart';
++import 'package:hiddify/core/preferences/preferences_provider.dart';
++import 'package:hiddify/epmc/app_regions.dart';
++import 'package:hiddify/epmc/brick_wall.dart';
++import 'package:hiddify/epmc/release_check.dart';
++import 'package:hiddify/epmc/update_download.dart';
++import 'package:hiddify/epmc/screen_shatter.dart';
++import 'package:hiddify/epmc/speed_endpoint.dart';
++import 'package:hiddify/epmc/site_latency.dart';
++import 'package:hiddify/features/app_based_routing/model/per_app_proxy_mode.dart';
++import 'package:hiddify/features/connection/model/connection_status.dart';
++import 'package:hiddify/features/connection/notifier/connection_notifier.dart';
++import 'package:hiddify/features/profile/data/profile_data_providers.dart';
++import 'package:hiddify/features/profile/data/profile_repository.dart';
++import 'package:hiddify/features/profile/model/profile_entity.dart';
++import 'package:hiddify/features/profile/notifier/active_profile_notifier.dart';
++import 'package:hiddify/features/proxy/data/proxy_data_providers.dart';
++import 'package:hiddify/features/proxy/overview/proxies_overview_notifier.dart';
++import 'package:hiddify/features/route_rules/notifier/rules_notifier.dart';
++import 'package:hiddify/features/settings/data/config_option_repository.dart';
++import 'package:hiddify/hiddifycore/generated/v2/config/route_rule.pb.dart';
++import 'package:hiddify/hiddifycore/generated/v2/hcore/hcore.pb.dart'
++    show OutboundInfo;
++import 'package:hiddify/hiddifycore/hiddify_core_service_provider.dart';
++import 'package:hiddify/utils/link_parsers.dart';
++import 'package:hiddify/utils/validators.dart';
++import 'package:hooks_riverpod/hooks_riverpod.dart';
++import 'package:installed_apps/installed_apps.dart';
++import 'package:mobile_scanner/mobile_scanner.dart';
++import 'package:package_info_plus/package_info_plus.dart';
++import 'package:path_provider/path_provider.dart';
++
++const _mint = Color(0xff78e6bd);
++const _background = Color(0xff121a19);
++const _maxProfileBytes = 8 * 1024 * 1024;
++const _maxRulesBytes = 512 * 1024;
++final _profiles = StreamProvider<List<ProfileEntity>>((ref) async* {
++  final repo = await ref.watch(profileRepositoryProvider.future);
++  yield* repo.watchAll().map(
++    (result) => result.getOrElse((failure) => throw failure),
++  );
++});
++
++class EpmcLite extends StatelessWidget {
++  const EpmcLite({super.key});
++
++  @override
++  Widget build(BuildContext context) => MaterialApp(
++    title: 'The EPMC',
++    debugShowCheckedModeBanner: false,
++    theme: ThemeData(
++      useMaterial3: true,
++      brightness: Brightness.dark,
++      scaffoldBackgroundColor: _background,
++      colorScheme: ColorScheme.fromSeed(
++        seedColor: _mint,
++        brightness: Brightness.dark,
++      ),
++      cardTheme: CardThemeData(
++        color: const Color(0xff1d2926),
++        elevation: 0,
++        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
++      ),
++    ),
++    home: const _Dashboard(),
++  );
++}
++
++class _Dashboard extends ConsumerStatefulWidget {
++  const _Dashboard();
++
++  @override
++  ConsumerState<_Dashboard> createState() => _DashboardState();
++}
++
++class _DashboardState extends ConsumerState<_Dashboard>
++    with TickerProviderStateMixin {
++  late final AnimationController _wall;
++  late final AppLifecycleListener _lifecycle;
++  bool? _breaking;
++  bool _busy = false;
++  final _siteTesting = <String>{};
++  Map<String, SiteProbe> _siteResults = {};
++  static const _speedUrlKey = 'epmc.manual_speed_test_url';
++  ({int delayMs, double? mbps})? _manualSpeedResult;
++  bool _checkingRelease = false;
++  bool _showingRelease = false;
++  File? _awaitingInstallPermission;
++  static const _installer = MethodChannel('com.hiddify.app/platform');
++  final _eggBoundary = GlobalKey();
++  final _eggTaps = Stopwatch();
++  late final AnimationController _shatter;
++  int _eggClicks = 0;
++  bool _eggActive = false;
++  bool _eggPaused = false;
++  ui.Image? _eggImage;
++  Rect? _eggGear;
++  Size _eggSize = Size.zero;
++  Future<void>? _existingAchievements;
++  static const _eggChannel = MethodChannel('the_epmc/egg');
++  static const _updateChannel = MethodChannel('the_epmc/update');
++
++  @override
++  void initState() {
++    super.initState();
++    _wall =
++        AnimationController(
++          vsync: this,
++          duration: const Duration(seconds: 1),
++        )..addStatusListener((s) {
++          if ((_breaking == true && s == AnimationStatus.completed) ||
++              (_breaking == false && s == AnimationStatus.dismissed)) {
++            if (mounted && _breaking != null) setState(() => _breaking = null);
++          }
++        });
++    _shatter =
++        AnimationController(
++          vsync: this,
++          duration: const Duration(milliseconds: 1150),
++        )..addStatusListener((status) {
++          if (mounted && status == AnimationStatus.completed && _eggActive) {
++            _removeEggImage();
++          }
++        });
++    _lifecycle = AppLifecycleListener(
++      onPause: () {
++        _eggPaused = _eggActive;
++        unawaited(ref.read(hiddifyCoreServiceProvider).closeFront());
++      },
++      onResume: () {
++        unawaited(ref.read(hiddifyCoreServiceProvider).init());
++        if (_eggPaused) unawaited(_resumeEgg());
++        if (_awaitingInstallPermission != null) unawaited(_resumeUpdateInstall());
++      },
++    );
++    if (Platform.isAndroid) {
++      _updateChannel.setMethodCallHandler((call) async {
++        if (call.method == 'checkForUpdate') {
++          await _checkVersion(manual: true);
++        } else if (call.method == 'showAchievements') {
++          await _showAchievements();
++        }
++      });
++      WidgetsBinding.instance.addPostFrameCallback((_) {
++        if (mounted) {
++          unawaited(_checkVersion());
++          _existingAchievements = _recognizeExistingVpn();
++          unawaited(_showEggAchievement());
++        }
++      });
++    }
++  }
++
++  Future<void> _checkVersion({bool manual = false}) async {
++    if (_showingRelease || _eggActive) return;
++    if (_checkingRelease) {
++      if (manual) _toast('正在检查更新…');
++      return;
++    }
++    _checkingRelease = true;
++    try {
++      final installed = (await PackageInfo.fromPlatform()).version;
++      final release = await checkEpmcRelease(installed);
++      if (!mounted || _eggActive) return;
++      if (release != null) {
++        await _offerUpdate(release);
++      } else if (manual) {
++        _toast('没有发现可安装的新版本。');
++      }
++    } catch (_) {
++      if (manual && mounted) _toast('暂时无法连接 GitHub，请稍后再试。');
++    } finally {
++      _checkingRelease = false;
++    }
++  }
++
++  Future<void> _offerUpdate(EpmcRelease release) async {
++    if (_showingRelease || !mounted) return;
++    _showingRelease = true;
++    try {
++      final download = await showDialog<bool>(
++        context: context,
++        builder: (context) => AlertDialog(
++          titlePadding: const EdgeInsets.fromLTRB(24, 13, 10, 0),
++          title: Row(
++            children: [
++              Expanded(child: Text('发现新版 ${release.version}')),
++              IconButton(
++                tooltip: '关闭',
++                icon: const Icon(Icons.close_rounded),
++                onPressed: () => Navigator.of(context).pop(false),
++              ),
++            ],
++          ),
++          content: ConstrainedBox(
++            constraints: const BoxConstraints(maxWidth: 480, maxHeight: 300),
++            child: SingleChildScrollView(
++              child: Column(
++                mainAxisSize: MainAxisSize.min,
++                crossAxisAlignment: CrossAxisAlignment.start,
++                children: [
++                  Text('更新公告', style: Theme.of(context).textTheme.titleSmall),
++                  const SizedBox(height: 8),
++                  SelectableText(
++                    release.notes.isEmpty ? '本次发布没有附更新说明。' : release.notes,
++                  ),
++                ],
++              ),
++            ),
++          ),
++          actions: [
++            TextButton(
++              onPressed: () => Navigator.of(context).pop(false),
++              child: const Text('不更新'),
++            ),
++            FilledButton(
++              onPressed: () => Navigator.of(context).pop(true),
++              child: const Text('立刻下载'),
++            ),
++          ],
++        ),
++      );
++      if (download == true && mounted) await _downloadUpdate(release);
++    } finally {
++      _showingRelease = false;
++    }
++  }
++
++  Future<void> _downloadUpdate(EpmcRelease release) async {
++    final progress = ValueNotifier<int>(0);
++    final navigator = Navigator.of(context, rootNavigator: true);
++    final dialog = DialogRoute<void>(
++      context: context,
++      barrierDismissible: false,
++      builder: (context) => PopScope(
++        canPop: false,
++        child: AlertDialog(
++          title: const Text('正在下载更新'),
++          content: ValueListenableBuilder<int>(
++            valueListenable: progress,
++            builder: (_, percent, _) => Column(
++              mainAxisSize: MainAxisSize.min,
++              children: [
++                LinearProgressIndicator(value: percent / 100),
++                const SizedBox(height: 12),
++                Text(percent == 100 ? '正在校验安装包…' : '$percent%'),
++              ],
++            ),
++          ),
++        ),
++      ),
++    );
++    final closed = navigator.push(dialog);
++    File? file;
++    try {
++      final temp = await getTemporaryDirectory();
++      file = await downloadEpmcUpdate(
++        release,
++        Directory('${temp.path}/updates'),
++        (percent) => progress.value = percent,
++      );
++    } catch (_) {
++      if (mounted) _toast('下载或校验失败，未安装更新。请重试。');
++    } finally {
++      if (navigator.mounted && dialog.isActive) navigator.removeRoute(dialog);
++      await closed;
++      progress.dispose();
++    }
++    if (file != null && mounted) await _installUpdate(file);
++  }
++
++  Future<void> _installUpdate(File file) async {
++    try {
++      final status = await _installer.invokeMethod<String>('install_apk', file.path);
++      if (!mounted) return;
++      if (status == 'permission') {
++        _awaitingInstallPermission = file;
++        _toast('允许此应用安装后，返回即可继续。');
++      } else if (status != 'started') {
++        _toast('系统没有打开安装器，未安装更新。');
++      }
++    } catch (_) {
++      if (mounted) _toast('无法打开安卓安装器，请重试。');
++    }
++  }
++
++  Future<void> _resumeUpdateInstall() async {
++    final file = _awaitingInstallPermission;
++    if (file == null) return;
++    _awaitingInstallPermission = null;
++    try {
++      final allowed = await _installer.invokeMethod<bool>('can_install_apks');
++      if (mounted && allowed == true) await _installUpdate(file);
++    } catch (_) {
++      if (mounted) _toast('无法检查安装权限，请重试。');
++    }
++  }
++
++  void _tapVpnTitle() {
++    if (_eggActive || !Platform.isAndroid) return;
++    if (_eggTaps.elapsed > const Duration(seconds: 3)) _eggClicks = 0;
++    _eggTaps
++      ..reset()
++      ..start();
++    if (++_eggClicks == 10) {
++      _eggClicks = 0;
++      unawaited(_playEgg());
++    }
++  }
++
++  Future<void> _playEgg() async {
++    final boundary = _eggBoundary.currentContext?.findRenderObject();
++    if (boundary is! RenderRepaintBoundary || !boundary.hasSize) return;
++    final size = boundary.size;
++    _eggActive = true;
++    ui.Image? image;
++    Rect? gear;
++    try {
++      image = await boundary.toImage(pixelRatio: 1.5);
++    } catch (_) {
++      // Still allow the black-screen reveal if a frame could not be read.
++    }
++    if (!mounted || !_eggActive) {
++      image?.dispose();
++      return;
++    }
++    try {
++      final box = await _eggChannel.invokeListMethod<num>('enter');
++      if (box != null && box.length == 4) {
++        final origin = boundary.localToGlobal(Offset.zero);
++        gear = Rect.fromLTWH(
++          box[0].toDouble() - origin.dx,
++          box[1].toDouble() - origin.dy,
++          box[2].toDouble(),
++          box[3].toDouble(),
++        );
++      }
++    } catch (_) {
++      // The native gear is optional on unsupported hosts.
++    }
++    if (!mounted || !_eggActive) {
++      image?.dispose();
++      return;
++    }
++    setState(() {
++      _eggImage = image;
++      _eggSize = size;
++      _eggGear = gear;
++    });
++    if (image != null) unawaited(_shatter.forward(from: 0));
++  }
++
++  void _removeEggImage() {
++    final old = _eggImage;
++    setState(() => _eggImage = null);
++    if (old != null) {
++      WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
++    }
++  }
++
++  Future<void> _resumeEgg() async {
++    _eggPaused = false;
++    _shatter.stop();
++    _removeEggImage();
++    setState(() {
++      _eggActive = false;
++      _eggSize = Size.zero;
++    });
++    try {
++      await _eggChannel.invokeMethod<void>('restore');
++    } catch (_) {}
++    await _showEggAchievement();
++  }
++
++  Future<void> _recognizeExistingVpn() async {
++    try {
++      final repo = await _repo;
++      final exists = (await repo.watchHasAnyProfile().first).getOrElse(
++        (_) => false,
++      );
++      if (exists && mounted) {
++        await _eggChannel.invokeMethod<bool>('unlockFirstVpn');
++      }
++    } catch (_) {}
++  }
++
++  Future<void> _showAchievements() async {
++    if (_eggActive || !mounted) return;
++    final Map<String, bool> states;
++    try {
++      await _existingAchievements;
++      states =
++          await _eggChannel.invokeMapMethod<String, bool>(
++            'achievementStates',
++          ) ??
++          {};
++    } catch (_) {
++      if (mounted) _toast('暂时无法读取成就。');
++      return;
++    }
++    if (!mounted || _eggActive) return;
++    final achievements = [
++      ('firstVpn', '添加第一条VPN'),
++      ('panel', '绑定后台！'),
++      ('speed', '哇塞，网速快到飞起'),
++      ('isolation', '我要隔离！'),
++      ('egg', '找到彩蛋！'),
++    ].where((entry) => states[entry.$1] == true).toList();
++    await showDialog<void>(
++      context: context,
++      builder: (ctx) => AlertDialog(
++        backgroundColor: Colors.black,
++        title: const Text(
++          '成就项',
++          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
++        ),
++        content: achievements.isEmpty
++            ? const Text('还没有已解锁的成就。', style: TextStyle(color: Colors.white70))
++            : SingleChildScrollView(
++                child: Column(
++                  mainAxisSize: MainAxisSize.min,
++                  children: [
++                    for (final (_, label) in achievements)
++                      ListTile(
++                        contentPadding: EdgeInsets.zero,
++                        leading: const Icon(
++                          Icons.emoji_events_outlined,
++                          color: Colors.white,
++                        ),
++                        title: Text(
++                          label,
++                          style: const TextStyle(
++                            color: Colors.white,
++                            fontWeight: FontWeight.bold,
++                          ),
++                        ),
++                        subtitle: const Text(
++                          '已解锁',
++                          style: TextStyle(color: Colors.white70),
++                        ),
++                      ),
++                  ],
++                ),
++              ),
++        actions: [
++          TextButton(
++            onPressed: () => Navigator.of(ctx).pop(),
++            child: const Text(
++              '关闭',
++              style: TextStyle(
++                color: Colors.white,
++                fontWeight: FontWeight.bold,
++              ),
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++
++  Future<void> _unlockSpeedAchievement() async {
++    try {
++      final first = await _eggChannel.invokeMethod<bool>('unlockSpeedTest');
++      if (first == true && mounted) _toast('达成成就：哇塞，网速快到飞起');
++    } catch (_) {}
++  }
++
++  Future<void> _showEggAchievement() async {
++    try {
++      final first = await _eggChannel.invokeMethod<bool>('consumeAchievement');
++      if (first == true && mounted) _toast('达成成就：找到彩蛋！');
++    } catch (_) {}
++  }
++
++  @override
++  void dispose() {
++    if (Platform.isAndroid) _updateChannel.setMethodCallHandler(null);
++    _lifecycle.dispose();
++    _eggImage?.dispose();
++    _shatter.dispose();
++    _wall.dispose();
++    super.dispose();
++  }
++
++  void _animate(bool breaking) {
++    if (!mounted) return;
++    // If an opposite transition arrives mid-animation, the new state wins.
++    _wall.stop();
++    setState(() => _breaking = breaking);
++    if (breaking) {
++      unawaited(_wall.forward(from: 0));
++    } else {
++      unawaited(_wall.reverse(from: 1));
++    }
++  }
++
++  void _toast(String text) {
++    if (mounted)
++      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
++  }
++
++  Future<void> _work(
++    Future<void> Function() action, {
++    String error = '操作未完成，请检查后重试。',
++  }) async {
++    if (_busy) return;
++    setState(() => _busy = true);
++    try {
++      await action();
++    } catch (_) {
++      _toast(
++        error,
++      ); // Never show or log a private subscription URL or credential.
++    } finally {
++      if (mounted) setState(() => _busy = false);
++    }
++  }
++
++  Future<ProfileRepository> get _repo =>
++      ref.read(profileRepositoryProvider.future);
++
++  Future<void> _importProfile(String raw, {String? fileName}) async {
++    final text = raw.trim();
++    if (text.isEmpty || text.length > _maxProfileBytes)
++      throw const FormatException('profile size');
++    await _existingAchievements;
++    final profiles = await _repo;
++    final link = LinkParser.parse(text);
++    if (link != null) {
++      final uri = Uri.tryParse(link.url);
++      if (uri == null ||
++          !{'http', 'https'}.contains(uri.scheme) ||
++          uri.host.isEmpty) {
++        throw const FormatException('subscription URL');
++      }
++      final result = await profiles
++          .upsertRemote(
++            link.url,
++            userOverride: link.name.isEmpty
++                ? null
++                : UserOverride(name: link.name),
++            activate: true,
++          )
++          .run();
++      result.getOrElse((f) => throw f);
++    } else {
++      final decoded = safeDecodeBase64(text);
++      final id =
++          (await profiles
++                  .addLocal(
++                    decoded,
++                    userOverride: fileName == null
++                        ? null
++                        : UserOverride(name: fileName),
++                  )
++                  .run())
++              .getOrElse((f) => throw f);
++      (await profiles.setAsActive(id).run()).getOrElse((f) => throw f);
++    }
++    var first = false;
++    if (Platform.isAndroid) {
++      try {
++        first = await _eggChannel.invokeMethod<bool>('unlockFirstVpn') == true;
++      } catch (_) {}
++    }
++    _toast(first ? '达成成就：添加第一条VPN' : '配置已导入并选中。');
++  }
++
++  Future<void> _chooseImport() async {
++    final action = await showModalBottomSheet<String>(
++      context: context,
++      showDragHandle: true,
++      builder: (ctx) => SafeArea(
++        child: Wrap(
++          children: [
++            ListTile(
++              leading: const Icon(Icons.link_rounded),
++              title: const Text('粘贴链接或订阅'),
++              onTap: () => Navigator.pop(ctx, 'link'),
++            ),
++            ListTile(
++              leading: const Icon(Icons.qr_code_scanner_rounded),
++              title: const Text('扫描二维码'),
++              onTap: () => Navigator.pop(ctx, 'qr'),
++            ),
++            ListTile(
++              leading: const Icon(Icons.folder_open_rounded),
++              title: const Text('从文件导入 · YAML / JSON / TXT'),
++              onTap: () => Navigator.pop(ctx, 'file'),
++            ),
++          ],
++        ),
++      ),
++    );
++    if (!mounted || action == null) return;
++    if (action == 'qr') {
++      final text = await Navigator.of(
++        context,
++      ).push<String>(MaterialPageRoute(builder: (_) => const _Scan()));
++      if (text != null)
++        await _work(
++          () => _importProfile(text),
++          error: '二维码内容未能导入。请确认它是代理配置或订阅。',
++        );
++    } else if (action == 'file') {
++      await _work(() async {
++        final file = await _pick(_maxProfileBytes);
++        if (file != null)
++          await _importProfile(
++            await File(file.path!).readAsString(),
++            fileName: file.name,
++          );
++      }, error: '配置文件无效，或不是支持的 YAML、JSON、TXT。');
++    } else {
++      final clip = await Clipboard.getData(Clipboard.kTextPlain);
++      if (!mounted) return;
++      final controller = TextEditingController(text: clip?.text?.trim() ?? '');
++      final input = await showDialog<String>(
++        context: context,
++        builder: (ctx) => AlertDialog(
++          title: const Text('导入链接'),
++          content: TextField(
++            controller: controller,
++            maxLines: 4,
++            autocorrect: false,
++            enableSuggestions: false,
++            decoration: const InputDecoration(
++              hintText: 'vless://… 或 https://…',
++            ),
++          ),
++          actions: [
++            TextButton(
++              onPressed: () => Navigator.pop(ctx),
++              child: const Text('取消'),
++            ),
++            FilledButton(
++              onPressed: () => Navigator.pop(ctx, controller.text),
++              child: const Text('导入'),
++            ),
++          ],
++        ),
++      );
++      // The dialog may still animate from the route during pop.
++      unawaited(
++        Future<void>.delayed(
++          const Duration(milliseconds: 350),
++          controller.dispose,
++        ),
++      );
++      if (input != null)
++        await _work(() => _importProfile(input), error: '链接未能导入。请检查地址或订阅有效期。');
++    }
++  }
++
++  Future<void> _editSpeedEndpoint() async {
++    final prefs = await ref.read(sharedPreferencesProvider.future);
++    if (!mounted) return;
++    final ctrl = TextEditingController(
++      text: prefs.getString(_speedUrlKey) ?? '',
++    );
++    final result = await showDialog<String>(
++      context: context,
++      builder: (ctx) => StatefulBuilder(
++        builder: (ctx, change) {
++          final valid = parseSpeedEndpoint(ctrl.text);
++          return AlertDialog(
++            title: const Text('测速网址'),
++            content: TextField(
++              controller: ctrl,
++              keyboardType: TextInputType.url,
++              autocorrect: false,
++              onChanged: (_) => change(() {}),
++              decoration: InputDecoration(
++                hintText: 'https://example.com/test.bin',
++                helperText: '需为直接响应的网址；文件太小只显示响应延迟。',
++                helperMaxLines: 2,
++                errorText: ctrl.text.trim().isNotEmpty && valid == null
++                    ? '请输入有效的 HTTP 或 HTTPS 网址'
++                    : null,
++              ),
++            ),
++            actions: [
++              TextButton(
++                onPressed: () => Navigator.pop(ctx, ''),
++                child: const Text('恢复默认'),
++              ),
++              TextButton(
++                onPressed: () => Navigator.pop(ctx),
++                child: const Text('取消'),
++              ),
++              FilledButton(
++                onPressed: valid == null
++                    ? null
++                    : () => Navigator.pop(ctx, valid.toString()),
++                child: const Text('保存'),
++              ),
++            ],
++          );
++        },
++      ),
++    );
++    unawaited(
++      Future<void>.delayed(const Duration(milliseconds: 350), ctrl.dispose),
++    );
++    if (result == null || !mounted) return;
++    final ok = result.isEmpty
++        ? await prefs.remove(_speedUrlKey)
++        : await prefs.setString(_speedUrlKey, result);
++    if (!mounted) return;
++    if (!ok) {
++      _toast('测速网址未保存，请重试。');
++      return;
++    }
++    setState(() => _manualSpeedResult = null);
++    _toast(result.isEmpty ? '已恢复默认测速网址。' : '测速网址已保存。');
++  }
++
++  Future<void> _checkSiteLatency({(String, String)? only}) async {
++    final connected =
++        ref.read(connectionNotifierProvider).valueOrNull?.isConnected == true;
++    if (!connected) {
++      _toast('先连接 VPN，再测试站点延迟。');
++      return;
++    }
++    if (!ref.read(ConfigOptions.enableMixedPort)) {
++      _toast('当前配置未启用本地代理，无法测当前线路。');
++      return;
++    }
++    final port = ref.read(ConfigOptions.mixedPort);
++    final auth = ref.read(ConfigOptions.localProxyAuth);
++    final password = auth ? ref.read(ConfigOptions.lanSharingPassword) : '';
++    final sites = (only == null ? epmcLatencySites : [only])
++        .where((site) => !_siteTesting.contains(site.$1))
++        .toList();
++    if (sites.isEmpty) return;
++    setState(() {
++      for (final site in sites) {
++        _siteTesting.add(site.$1);
++        _siteResults.remove(site.$1);
++      }
++    });
++    await Future.wait(
++      sites.map((site) async {
++        final result = await probeSite(
++          Uri.parse(site.$2),
++          port,
++          proxyPassword: password,
++        );
++        if (!mounted) return;
++        setState(() {
++          _siteResults[site.$1] = result;
++          _siteTesting.remove(site.$1);
++        });
++        if (result.status == SiteProbeState.responded)
++          await _unlockSpeedAchievement();
++      }),
++    );
++  }
++
++  String _siteLabel(String name) {
++    final result = _siteResults[name];
++    return switch (result?.status) {
++      SiteProbeState.responded => '${result!.milliseconds} ms',
++      SiteProbeState.limited =>
++        '${result!.milliseconds} ms · HTTP ${result.httpCode}',
++      SiteProbeState.timedOut => '超时',
++      SiteProbeState.proxyUnavailable => '本地代理未开启',
++      SiteProbeState.proxyAuthentication => '本地代理认证失败',
++      SiteProbeState.tlsFailure => 'TLS 连接失败',
++      SiteProbeState.unreachable => '站点未响应',
++      null => _siteTesting.contains(name) ? '测速中…' : '点按测速',
++    };
++  }
++
++  String _profileName(ProfileEntity p) => p.userOverride?.name ?? p.name;
++
++  Future<void> _chooseProfile(
++    List<ProfileEntity> profiles,
++    ProfileEntity? active,
++  ) async {
++    final choice =
++        await showModalBottomSheet<({ProfileEntity profile, bool manage})>(
++          context: context,
++          showDragHandle: true,
++          builder: (ctx) => SafeArea(
++            child: ListView(
++              shrinkWrap: true,
++              children: [
++                for (final p in [
++                  ...profiles.where((p) => p.pinned),
++                  ...profiles.where((p) => !p.pinned),
++                ])
++                  ListTile(
++                    leading: p.pinned
++                        ? const Icon(Icons.push_pin_outlined)
++                        : null,
++                    title: Text(
++                      _profileName(p),
++                      maxLines: 1,
++                      overflow: TextOverflow.ellipsis,
++                    ),
++                    selected: p.id == active?.id,
++                    onTap: () =>
++                        Navigator.pop(ctx, (profile: p, manage: false)),
++                    onLongPress: () =>
++                        Navigator.pop(ctx, (profile: p, manage: true)),
++                    trailing: IconButton(
++                      tooltip: '管理配置',
++                      icon: const Icon(Icons.more_horiz),
++                      onPressed: () =>
++                          Navigator.pop(ctx, (profile: p, manage: true)),
++                    ),
++                  ),
++              ],
++            ),
++          ),
++        );
++    if (!mounted || choice == null) return;
++    final p = choice.profile;
++    if (choice.manage) {
++      await _manageProfile(p);
++    } else {
++      await _work(() async {
++        (await (await _repo).setAsActive(p.id).run()).getOrElse((f) => throw f);
++      });
++    }
++  }
++
++  Future<void> _manageProfile(ProfileEntity profile) async {
++    final action = await showModalBottomSheet<String>(
++      context: context,
++      showDragHandle: true,
++      builder: (ctx) => SafeArea(
++        child: Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            ListTile(
++              title: Text(
++                _profileName(profile),
++                maxLines: 1,
++                overflow: TextOverflow.ellipsis,
++              ),
++            ),
++            ListTile(
++              leading: const Icon(Icons.edit_outlined),
++              title: const Text('编辑名称'),
++              onTap: () => Navigator.pop(ctx, 'rename'),
++            ),
++            if (profile is LocalProfileEntity)
++              ListTile(
++                leading: const Icon(Icons.code_rounded),
++                title: const Text('编辑配置内容'),
++                onTap: () => Navigator.pop(ctx, 'edit'),
++              ),
++            if (profile is RemoteProfileEntity)
++              ListTile(
++                leading: const Icon(Icons.refresh),
++                title: const Text('刷新订阅'),
++                onTap: () => Navigator.pop(ctx, 'refresh'),
++              ),
++            ListTile(
++              leading: Icon(
++                profile.pinned ? Icons.push_pin : Icons.push_pin_outlined,
++              ),
++              title: Text(profile.pinned ? '取消置顶' : '置顶'),
++              onTap: () => Navigator.pop(ctx, 'pin'),
++            ),
++            ListTile(
++              leading: Icon(
++                Icons.delete_outline,
++                color: Theme.of(ctx).colorScheme.error,
++              ),
++              title: const Text('删除配置'),
++              onTap: () => Navigator.pop(ctx, 'remove'),
++            ),
++          ],
++        ),
++      ),
++    );
++    if (!mounted || action == null) return;
++    switch (action) {
++      case 'rename':
++        await _editProfile(profile, raw: false);
++      case 'edit':
++        await _editProfile(profile, raw: true);
++      case 'refresh':
++        if (profile is RemoteProfileEntity) {
++          await _work(() async {
++            (await (await _repo).upsertRemote(profile.url).run()).getOrElse(
++              (f) => throw f,
++            );
++            _toast('订阅已刷新。');
++          }, error: '刷新失败，保留原订阅。');
++        }
++      case 'pin':
++        await _work(() async {
++          (await (await _repo).setPinned(profile.id, !profile.pinned).run())
++              .getOrElse((f) => throw f);
++        });
++      case 'remove':
++        final confirm = await showDialog<bool>(
++          context: context,
++          builder: (ctx) => AlertDialog(
++            title: const Text('删除配置？'),
++            content: Text(
++              profile.active
++                  ? '将删除「${_profileName(profile)}」，并断开正在使用的连接。'
++                  : '将删除「${_profileName(profile)}」。',
++            ),
++            actions: [
++              TextButton(
++                onPressed: () => Navigator.pop(ctx, false),
++                child: const Text('取消'),
++              ),
++              FilledButton(
++                onPressed: () => Navigator.pop(ctx, true),
++                child: const Text('删除'),
++              ),
++            ],
++          ),
++        );
++        if (confirm == true && mounted) {
++          await _work(() async {
++            final repo = await _repo;
++            final live = (await repo.getById(profile.id).run()).getOrElse(
++              (f) => throw f,
++            );
++            if (live == null || !mounted) return;
++            if (live.active)
++              await ref
++                  .read(connectionNotifierProvider.notifier)
++                  .abortConnection();
++            (await repo.deleteById(live.id, live.active).run()).getOrElse(
++              (f) => throw f,
++            );
++            _toast('配置已删除。');
++          });
++        }
++    }
++  }
++
++  Future<void> _editProfile(ProfileEntity profile, {required bool raw}) async {
++    var initial = _profileName(profile);
++    if (raw) {
++      try {
++        initial = (await (await _repo).getRawConfig(profile.id).run())
++            .getOrElse((f) => throw f);
++      } catch (_) {
++        _toast('无法读取本地配置。');
++        return;
++      }
++    }
++    if (!mounted) return;
++    final controller = TextEditingController(text: initial);
++    final value = await showDialog<String>(
++      context: context,
++      builder: (ctx) => AlertDialog(
++        title: Text(raw ? '编辑配置内容' : '编辑配置名称'),
++        content: SizedBox(
++          width: 440,
++          child: TextField(
++            controller: controller,
++            minLines: raw ? 5 : 1,
++            maxLines: raw ? 12 : 1,
++            maxLength: raw ? null : 80,
++            autocorrect: !raw,
++            enableSuggestions: !raw,
++            decoration: InputDecoration(labelText: raw ? '本地配置' : '配置名称'),
++          ),
++        ),
++        actions: [
++          TextButton(
++            onPressed: () => Navigator.pop(ctx),
++            child: const Text('取消'),
++          ),
++          FilledButton(
++            onPressed: () => Navigator.pop(ctx, controller.text),
++            child: const Text('保存'),
++          ),
++        ],
++      ),
++    );
++    unawaited(
++      Future<void>.delayed(
++        const Duration(milliseconds: 350),
++        controller.dispose,
++      ),
++    );
++    if (!mounted || value == null || value == initial) return;
++    if (value.trim().isEmpty ||
++        (raw && utf8.encode(value).length > _maxProfileBytes)) {
++      _toast(raw ? '配置不能为空，且不可超过 8 MB。' : '配置名称不能为空。');
++      return;
++    }
++    await _work(() async {
++      final repo = await _repo;
++      if (raw) {
++        (await repo.offlineUpdate(profile, value).run()).getOrElse(
++          (f) => throw f,
++        );
++      } else {
++        final overrides = (profile.userOverride ?? const UserOverride())
++            .copyWith(name: value.trim());
++        (await repo.setUserOverride(profile.id, overrides).run()).getOrElse(
++          (f) => throw f,
++        );
++      }
++      _toast('配置已保存。');
++    }, error: '保存失败，原配置未更新。');
++  }
++
++  Widget _siteLights(SiteProbe? result) {
++    final lit = siteLatencyLights(result?.milliseconds);
++    final light = switch (lit) {
++      3 => const Color(0xff56df92),
++      2 => const Color(0xffffce54),
++      1 => const Color(0xffff675f),
++      _ => const Color(0xff465352),
++    };
++    return ExcludeSemantics(
++      child: Row(
++        mainAxisSize: MainAxisSize.min,
++        children: [
++          for (var i = 0; i < 3; i++)
++            Container(
++              margin: const EdgeInsets.only(left: 3),
++              width: 7,
++              height: 7,
++              decoration: BoxDecoration(
++                shape: BoxShape.circle,
++                color: i < lit ? light : const Color(0xff465352),
++              ),
++            ),
++        ],
++      ),
++    );
++  }
++
++  Widget _siteLatencySection({required bool connected}) => Padding(
++    padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
++    child: Column(
++      crossAxisAlignment: CrossAxisAlignment.start,
++      children: [
++        const Divider(height: 14),
++        Row(
++          children: [
++            Expanded(
++              child: Text(
++                '站点延迟',
++                style: Theme.of(context).textTheme.titleSmall,
++              ),
++            ),
++            TextButton(
++              onPressed: _siteTesting.length >= epmcLatencySites.length
++                  ? null
++                  : () => _checkSiteLatency(),
++              child: const Text('全部测速'),
++            ),
++          ],
++        ),
++        const SizedBox(height: 4),
++        Text(
++          !connected && _siteResults.isNotEmpty
++              ? '显示上次结果，连接后可重新测速。'
++              : '点任意站点单独测速，或点「全部测速」。',
++          style: Theme.of(context).textTheme.bodySmall,
++        ),
++        const SizedBox(height: 8),
++        LayoutBuilder(
++          builder: (context, constraints) {
++            final columns = constraints.maxWidth >= 410
++                ? 3
++                : constraints.maxWidth >= 255
++                ? 2
++                : 1;
++            final width = (constraints.maxWidth - (columns - 1) * 8) / columns;
++            return Wrap(
++              spacing: 8,
++              runSpacing: 8,
++              children: [
++                for (final site in epmcLatencySites)
++                  SizedBox(
++                    width: width,
++                    child: Material(
++                      color: _background,
++                      borderRadius: BorderRadius.circular(10),
++                      clipBehavior: Clip.antiAlias,
++                      child: InkWell(
++                        onTap: _siteTesting.contains(site.$1)
++                            ? null
++                            : () => _checkSiteLatency(only: site),
++                        child: Padding(
++                          padding: const EdgeInsets.symmetric(
++                            horizontal: 10,
++                            vertical: 9,
++                          ),
++                          child: Column(
++                            crossAxisAlignment: CrossAxisAlignment.start,
++                            children: [
++                              Row(
++                                children: [
++                                  Expanded(
++                                    child: Text(
++                                      site.$1,
++                                      style: Theme.of(
++                                        context,
++                                      ).textTheme.labelLarge,
++                                      overflow: TextOverflow.ellipsis,
++                                    ),
++                                  ),
++                                  _siteLights(_siteResults[site.$1]),
++                                ],
++                              ),
++                              const SizedBox(height: 2),
++                              Text(
++                                _siteLabel(site.$1),
++                                style: Theme.of(context).textTheme.bodySmall,
++                              ),
++                            ],
++                          ),
++                        ),
++                      ),
++                    ),
++                  ),
++              ],
++            );
++          },
++        ),
++      ],
++    ),
++  );
++
++  void _test(OutboundInfo? proxy) {
++    final connected =
++        ref.read(connectionNotifierProvider).valueOrNull?.isConnected == true;
++    if (connected && ref.read(ConfigOptions.enableMixedPort)) {
++      unawaited(_checkSiteLatency());
++    }
++    if (proxy == null || proxy.isGroup) {
++      if (connected && _siteTesting.isNotEmpty) {
++        _toast('正在检测站点；如需节点测速，请先选择具体节点。');
++        return;
++      }
++      _toast('先连接 VPN 并选择具体节点，再测速。');
++      return;
++    }
++    unawaited(
++      _work(() async {
++        final prefs = await ref.read(sharedPreferencesProvider.future);
++        if (!mounted) return;
++        final endpoint = parseSpeedEndpoint(
++          prefs.getString(_speedUrlKey) ?? '',
++        );
++        if (endpoint != null) {
++          if (ref.read(connectionNotifierProvider).valueOrNull?.isConnected !=
++                  true ||
++              !ref.read(ConfigOptions.enableMixedPort)) {
++            _toast('请先连接 VPN，再使用自定义测速网址。');
++            return;
++          }
++          final port = ref.read(ConfigOptions.mixedPort);
++          final result = await measureSpeedEndpoint(endpoint, port);
++          if (mounted) {
++            setState(() => _manualSpeedResult = result);
++            await _unlockSpeedAchievement();
++          }
++          return;
++        }
++        final repo = ref.read(proxyRepositoryProvider);
++        (await repo.urlTestProxies([
++          proxy.tag,
++        ]).run()).getOrElse((f) => throw f);
++        (await repo.downloadTest(proxy.tag, 2 * 1024 * 1024).run()).getOrElse(
++          (f) => throw f,
++        );
++        _toast('已发起延迟和下载测速，结果显示在节点下方。');
++      }, error: '节点测速失败。请确认当前节点可用。'),
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    if (_eggActive &&
++        (_eggImage != null || _shatter.isCompleted || _eggSize != Size.zero)) {
++      final image = _eggImage;
++      return Scaffold(
++        backgroundColor: Colors.black,
++        body: SizedBox.expand(
++          child: image == null
++              ? null
++              : CustomPaint(
++                  painter: ScreenShatter(
++                    snapshot: image,
++                    viewport: _eggSize,
++                    progress: _shatter,
++                    gear: _eggGear,
++                  ),
++                ),
++        ),
++      );
++    }
++    final status = ref.watch(connectionNotifierProvider);
++    final active = ref.watch(activeProfileProvider).valueOrNull;
++    final profiles = ref.watch(_profiles).valueOrNull ?? <ProfileEntity>[];
++    final conn = status.valueOrNull;
++    final group = ref.watch(proxiesOverviewNotifierProvider).valueOrNull;
++    final proxies =
++        group?.items.where((e) => !e.isGroup).toList() ?? <OutboundInfo>[];
++    final selected = proxies
++        .where((p) => p.tag == group?.selected || p.isSelected)
++        .firstOrNull;
++    final onlyNode = proxies.length == 1 ? proxies.first : null;
++    final node = selected ?? onlyNode;
++    final custom = _manualSpeedResult;
++    final nodeTestDelay = node?.urlTestDelay ?? 0;
++    final download = node?.downloadSpeed.toInt() ?? 0;
++    final label = switch (conn) {
++      Connected() => '已连接',
++      Connecting() => '连接中',
++      Disconnecting() => '断开中',
++      Waiting() => '正在检测节点',
++      NoAvailableProxies() => '当前节点不可用',
++      HotReloading() => '正在切换',
++      Disconnected(connectionFailure: final fail) when fail != null => '连接未成功',
++      _ => status.hasError ? '连接未成功' : '未连接',
++    };
++    final bypass =
++        ref.watch(Preferences.perAppProxyEnabled) &&
++            ref.watch(Preferences.perAppProxyMode) == AppProxyMode.exclude
++        ? ref.watch(Preferences.excludeApps).length
++        : 0;
++    return Scaffold(
++      body: RepaintBoundary(
++        key: _eggBoundary,
++        child: ColoredBox(
++          color: _background,
++          child: Stack(
++            fit: StackFit.expand,
++            children: [
++              SafeArea(
++                child: Center(
++                  child: ConstrainedBox(
++                    constraints: const BoxConstraints(maxWidth: 560),
++                    child: ListView(
++                      padding: const EdgeInsets.fromLTRB(22, 30, 22, 32),
++                      children: [
++                        Text(
++                          'THE EPMC',
++                          style: Theme.of(context).textTheme.labelLarge
++                              ?.copyWith(letterSpacing: 5, color: _mint),
++                        ),
++                        const SizedBox(height: 12),
++                        Align(
++                          alignment: Alignment.centerLeft,
++                          child: GestureDetector(
++                            behavior: HitTestBehavior.opaque,
++                            excludeFromSemantics: true,
++                            onTap: _tapVpnTitle,
++                            child: Text(
++                              'VPN',
++                              style: Theme.of(context).textTheme.displaySmall
++                                  ?.copyWith(fontWeight: FontWeight.w700),
++                            ),
++                          ),
++                        ),
++                        const SizedBox(height: 18),
++                        Card(
++                          child: Padding(
++                            padding: const EdgeInsets.all(18),
++                            child: Column(
++                              crossAxisAlignment: CrossAxisAlignment.start,
++                              children: [
++                                Row(
++                                  children: [
++                                    Icon(
++                                      conn?.isConnected == true
++                                          ? Icons.shield_rounded
++                                          : Icons.shield_outlined,
++                                      color: _mint,
++                                    ),
++                                    const SizedBox(width: 10),
++                                    Text(
++                                      label,
++                                      style: Theme.of(
++                                        context,
++                                      ).textTheme.titleMedium,
++                                    ),
++                                  ],
++                                ),
++                                const SizedBox(height: 14),
++                                SizedBox(
++                                  width: double.infinity,
++                                  child: FilledButton(
++                                    onPressed:
++                                        _busy ||
++                                            _breaking != null ||
++                                            conn?.isSwitching == true
++                                        ? null
++                                        : () {
++                                            if (active == null) {
++                                              unawaited(_chooseImport());
++                                              return;
++                                            }
++                                            _animate(conn?.isRunning != true);
++                                            unawaited(
++                                              _work(
++                                                () => ref
++                                                    .read(
++                                                      connectionNotifierProvider
++                                                          .notifier,
++                                                    )
++                                                    .toggleConnection(),
++                                              ),
++                                            );
++                                          },
++                                    child: Text(
++                                      active == null
++                                          ? '先导入节点'
++                                          : conn?.isRunning == true
++                                          ? '断开 VPN'
++                                          : '连接 VPN',
++                                    ),
++                                  ),
++                                ),
++                              ],
++                            ),
++                          ),
++                        ),
++                        const SizedBox(height: 10),
++                        Card(
++                          child: Column(
++                            children: [
++                              ListTile(
++                                leading: const Icon(Icons.add_link_rounded),
++                                title: const Text('导入'),
++                                subtitle: const Text('链接、二维码、文件'),
++                                trailing: const Icon(Icons.add_rounded),
++                                onTap: _busy ? null : _chooseImport,
++                              ),
++                              if (profiles.isNotEmpty)
++                                ListTile(
++                                  leading: const Icon(Icons.layers_outlined),
++                                  title: const Text('当前配置'),
++                                  subtitle: Text(
++                                    active == null
++                                        ? '未选中'
++                                        : _profileName(active),
++                                    overflow: TextOverflow.ellipsis,
++                                  ),
++                                  trailing: const Icon(
++                                    Icons.swap_horiz_rounded,
++                                  ),
++                                  onTap: _busy
++                                      ? null
++                                      : () => _chooseProfile(profiles, active),
++                                  onLongPress: _busy
++                                      ? null
++                                      : () async {
++                                          if (active == null) {
++                                            await _chooseProfile(
++                                              profiles,
++                                              active,
++                                            );
++                                          } else {
++                                            await _manageProfile(active);
++                                          }
++                                        },
++                                ),
++                              if (proxies.isNotEmpty)
++                                ListTile(
++                                  leading: const Icon(Icons.hub_outlined),
++                                  title: const Text('节点'),
++                                  subtitle: Text(
++                                    node?.tag ?? '选择节点',
++                                    maxLines: 1,
++                                  ),
++                                  onTap: group == null
++                                      ? null
++                                      : () async {
++                                          final tag =
++                                              await showModalBottomSheet<
++                                                String
++                                              >(
++                                                context: context,
++                                                showDragHandle: true,
++                                                builder: (ctx) => SafeArea(
++                                                  child: ListView(
++                                                    shrinkWrap: true,
++                                                    children: [
++                                                      for (final p in proxies)
++                                                        ListTile(
++                                                          title: Text(
++                                                            p.tag,
++                                                            maxLines: 2,
++                                                          ),
++                                                          subtitle:
++                                                              p.urlTestDelay >
++                                                                      0 &&
++                                                                  p.urlTestDelay <
++                                                                      65000
++                                                              ? Text(
++                                                                  '${p.urlTestDelay} ms',
++                                                                )
++                                                              : null,
++                                                          onTap: () =>
++                                                              Navigator.pop(
++                                                                ctx,
++                                                                p.tag,
++                                                              ),
++                                                        ),
++                                                    ],
++                                                  ),
++                                                ),
++                                              );
++                                          if (tag != null)
++                                            await _work(() async {
++                                              (await ref
++                                                      .read(
++                                                        proxyRepositoryProvider,
++                                                      )
++                                                      .selectProxy(
++                                                        group.tag,
++                                                        tag,
++                                                      )
++                                                      .run())
++                                                  .getOrElse((f) => throw f);
++                                            });
++                                        },
++                                ),
++                              ListTile(
++                                leading: const Icon(Icons.speed_rounded),
++                                title: const Text('测速'),
++                                subtitle: custom != null
++                                    ? Text(
++                                        custom.mbps == null
++                                            ? '自定义网址 · ${custom.delayMs} ms'
++                                            : '自定义网址 · ${custom.delayMs} ms · ${custom.mbps!.toStringAsFixed(1)} Mbps',
++                                      )
++                                    : Text(
++                                        [
++                                          nodeTestDelay > 0 &&
++                                                  nodeTestDelay < 65000
++                                              ? '$nodeTestDelay ms'
++                                              : '节点延迟',
++                                          download > 0
++                                              ? '${(download * 8 / 1000000).toStringAsFixed(1)} Mbps'
++                                              : '下载速度',
++                                        ].join('  ·  '),
++                                      ),
++                                trailing: node?.downloadTesting == true
++                                    ? const SizedBox.square(
++                                        dimension: 20,
++                                        child: CircularProgressIndicator(
++                                          strokeWidth: 2,
++                                        ),
++                                      )
++                                    : null,
++                                onTap: _busy ? null : () => _test(node),
++                                onLongPress: _busy ? null : _editSpeedEndpoint,
++                              ),
++                              _siteLatencySection(
++                                connected: conn?.isConnected == true,
++                              ),
++                            ],
++                          ),
++                        ),
++                        const SizedBox(height: 10),
++                        Card(
++                          child: Column(
++                            children: [
++                              ListTile(
++                                leading: const Icon(Icons.alt_route_rounded),
++                                title: const Text('分流规则'),
++                                trailing: const Icon(Icons.chevron_right),
++                                onTap: () => Navigator.of(context).push<void>(
++                                  MaterialPageRoute(
++                                    builder: (_) => const _Rules(),
++                                  ),
++                                ),
++                              ),
++                              ListTile(
++                                leading: const Icon(Icons.apps_rounded),
++                                title: const Text('应用绕过'),
++                                subtitle: Text(
++                                  bypass == 0
++                                      ? '所有应用走当前配置'
++                                      : '$bypass 个应用不走 VPN',
++                                ),
++                                trailing: const Icon(Icons.chevron_right),
++                                onTap: () => Navigator.of(context).push<void>(
++                                  MaterialPageRoute(
++                                    builder: (_) => const _Bypass(),
++                                  ),
++                                ),
++                              ),
++                            ],
++                          ),
++                        ),
++                      ],
++                    ),
++                  ),
++                ),
++              ),
++              if (_breaking != null)
++                IgnorePointer(
++                  child: Semantics(
++                    liveRegion: true,
++                    label: _breaking == true ? '正在请求连接 VPN' : '正在请求断开 VPN',
++                    child: Opacity(
++                      opacity: .5,
++                      child: ColoredBox(
++                        color: Colors.black,
++                        child: Center(
++                          child: LayoutBuilder(
++                            builder: (context, c) => SizedBox(
++                              width: math.min(c.maxWidth * .96, 650.0),
++                              height: math.min(c.maxHeight * .64, 390.0),
++                              child: FittedBox(
++                                fit: BoxFit.contain,
++                                child: BrickWall(progress: _wall),
++                              ),
++                            ),
++                          ),
++                        ),
++                      ),
++                    ),
++                  ),
++                ),
++            ],
++          ),
++        ),
++      ),
++    );
++  }
++}
++
++Future<PlatformFile?> _pick(int limit) async {
++  final result = await FilePicker.platform.pickFiles(allowMultiple: false);
++  final f = result?.files.singleOrNull;
++  if (f == null) return null;
++  if (f.path == null ||
++      f.size <= 0 ||
++      f.size > limit ||
++      await File(f.path!).length() > limit) {
++    throw const FormatException('file size');
++  }
++  return f;
++}
++
++class _Scan extends StatefulWidget {
++  const _Scan();
++  @override
++  State<_Scan> createState() => _ScanState();
++}
++
++class _ScanState extends State<_Scan> {
++  bool _done = false;
++  @override
++  Widget build(BuildContext context) => Scaffold(
++    appBar: AppBar(title: const Text('扫描二维码')),
++    body: Stack(
++      fit: StackFit.expand,
++      children: [
++        MobileScanner(
++          onDetect: (capture) {
++            if (!mounted || _done) return;
++            final text = capture.barcodes
++                .map((b) => b.rawValue?.trim())
++                .whereType<String>()
++                .where((s) => s.isNotEmpty)
++                .firstOrNull;
++            if (text != null) {
++              _done = true;
++              Navigator.pop(context, text);
++            }
++          },
++        ),
++        const IgnorePointer(
++          child: Center(
++            child: SizedBox(
++              width: 255,
++              height: 255,
++              child: DecoratedBox(
++                decoration: BoxDecoration(
++                  border: Border.fromBorderSide(
++                    BorderSide(color: _mint, width: 2),
++                  ),
++                  borderRadius: BorderRadius.all(Radius.circular(22)),
++                ),
++              ),
++            ),
++          ),
++        ),
++      ],
++    ),
++  );
++}
++
++Future<bool> _unlockIsolation() async {
++  try {
++    return await const MethodChannel(
++          'the_epmc/egg',
++        ).invokeMethod<bool>('unlockIsolation') ==
++        true;
++  } catch (_) {
++    return false;
++  }
++}
++
++class _Rules extends ConsumerWidget {
++  const _Rules();
++  static const _types = ['DOMAIN', 'DOMAIN-SUFFIX', 'IP-CIDR', 'PACKAGE-NAME'];
++
++  static Rule _make(String type, String value, String mode) {
++    final s = value.trim();
++    final valid = switch (type) {
++      'DOMAIN' => isDomain(s),
++      'DOMAIN-SUFFIX' => isDomainSuffix(s),
++      'IP-CIDR' || 'IP-CIDR6' => s.contains('/') && isIpCidr(s),
++      'PACKAGE-NAME' => RegExp(
++        r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$',
++      ).hasMatch(s),
++      _ => false,
++    };
++    if (!valid) throw const FormatException('rule selector');
++    final outbound = switch (mode) {
++      'DIRECT' => Outbound.direct,
++      'REJECT' || 'BLOCK' => Outbound.block,
++      'PROXY' => Outbound.proxy,
++      _ => throw const FormatException('rule action'),
++    };
++    return Rule(
++      name: '$type · $s',
++      outbound: outbound,
++      enabled: true,
++      network: Network.all,
++      domains: type == 'DOMAIN' ? [s] : [],
++      domainSuffixes: type == 'DOMAIN-SUFFIX' ? [s] : [],
++      ipCidrs: type.startsWith('IP-CIDR') ? [s] : [],
++      packageNames: type == 'PACKAGE-NAME' ? [s] : [],
++    );
++  }
++
++  static List<Rule> _decode(String raw) {
++    final content = raw.trim();
++    if (content.startsWith('{')) {
++      final map = jsonDecode(content);
++      if (map is! Map<String, dynamic>)
++        throw const FormatException('rule file');
++      final wrapped = RouteRule();
++      if (map.containsKey('rules')) {
++        wrapped.mergeFromProto3Json(map);
++      } else {
++        wrapped.mergeFromJson(content);
++      }
++      final rules = wrapped.rules
++          .where((r) => BuiltinRule.of(r) == null)
++          .toList();
++      if (rules.isEmpty ||
++          rules.length > 512 ||
++          rules.any(
++            (r) =>
++                !r.hasName() ||
++                !r.hasOutbound() ||
++                !(r.domains.isNotEmpty ||
++                    r.domainSuffixes.isNotEmpty ||
++                    r.ipCidrs.isNotEmpty ||
++                    r.packageNames.isNotEmpty ||
++                    r.domainKeywords.isNotEmpty ||
++                    r.domainRegexes.isNotEmpty ||
++                    r.ruleSets.isNotEmpty ||
++                    r.processNames.isNotEmpty ||
++                    r.sourceIpCidrs.isNotEmpty ||
++                    r.portRanges.isNotEmpty),
++          )) {
++        throw const FormatException('empty or unsupported rule selectors');
++      }
++      return rules;
++    }
++    final rows = const LineSplitter()
++        .convert(content)
++        .map((x) => x.trim())
++        .where((x) => x.isNotEmpty && !x.startsWith('#'))
++        .toList();
++    if (rows.isEmpty || rows.length > 512)
++      throw const FormatException('rule count');
++    return rows.map((line) {
++      final p = line.split(',').map((x) => x.trim()).toList();
++      if (p.length != 3) throw const FormatException('rule format');
++      return _make(p[0].toUpperCase(), p[1], p[2].toUpperCase());
++    }).toList();
++  }
++
++  void _message(BuildContext c, String text) {
++    if (c.mounted)
++      ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(text)));
++  }
++
++  Future<void> _import(BuildContext c, WidgetRef ref) async {
++    try {
++      final f = await _pick(_maxRulesBytes);
++      if (f == null || !c.mounted) return;
++      final list = _decode(await File(f.path!).readAsString());
++      if (!c.mounted) return;
++      await ref.read(rulesNotifierProvider.notifier).addImportedRules(list);
++      final first = await _unlockIsolation();
++      _message(c, first ? '达成成就：我要隔离！' : '已添加 ${list.length} 条规则，重连后生效。');
++    } catch (_) {
++      _message(c, '规则无法导入。请选择规则 JSON，或 TYPE,值,DIRECT 格式的文本文件。');
++    }
++  }
++
++  Future<void> _add(BuildContext context, WidgetRef ref) async {
++    final input = TextEditingController();
++    var type = 'DOMAIN-SUFFIX', mode = 'DIRECT';
++    final newRule = await showDialog<Rule>(
++      context: context,
++      builder: (ctx) => StatefulBuilder(
++        builder: (ctx, set) => AlertDialog(
++          title: const Text('添加分流规则'),
++          scrollable: true,
++          content: Column(
++            mainAxisSize: MainAxisSize.min,
++            children: [
++              DropdownButtonFormField<String>(
++                initialValue: type,
++                decoration: const InputDecoration(labelText: '匹配类型'),
++                items: _types
++                    .map((x) => DropdownMenuItem(value: x, child: Text(x)))
++                    .toList(),
++                onChanged: (v) => set(() => type = v ?? type),
++              ),
++              TextField(
++                controller: input,
++                autocorrect: false,
++                decoration: const InputDecoration(labelText: '域名、IP 网段或包名'),
++              ),
++              DropdownButtonFormField<String>(
++                initialValue: mode,
++                decoration: const InputDecoration(labelText: '动作'),
++                items: const [
++                  DropdownMenuItem(value: 'DIRECT', child: Text('直连')),
++                  DropdownMenuItem(value: 'PROXY', child: Text('使用代理')),
++                  DropdownMenuItem(value: 'REJECT', child: Text('拦截')),
++                ],
++                onChanged: (v) => set(() => mode = v ?? mode),
++              ),
++            ],
++          ),
++          actions: [
++            TextButton(
++              onPressed: () => Navigator.pop(ctx),
++              child: const Text('取消'),
++            ),
++            FilledButton(
++              onPressed: () {
++                try {
++                  Navigator.pop(ctx, _make(type, input.text, mode));
++                } catch (_) {
++                  _message(ctx, '请检查规则格式。');
++                }
++              },
++              child: const Text('添加'),
++            ),
++          ],
++        ),
++      ),
++    );
++    unawaited(
++      Future<void>.delayed(const Duration(milliseconds: 350), input.dispose),
++    );
++    if (newRule != null && context.mounted) {
++      try {
++        await ref.read(rulesNotifierProvider.notifier).addRule(newRule);
++        final first = await _unlockIsolation();
++        _message(context, first ? '达成成就：我要隔离！' : '规则已添加，重连后生效。');
++      } catch (_) {
++        _message(context, '未能保存规则，请重试。');
++      }
++    }
++  }
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    final rules = ref.watch(rulesNotifierProvider);
++    return Scaffold(
++      appBar: AppBar(title: const Text('分流规则')),
++      body: ListView(
++        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
++        children: [
++          Wrap(
++            spacing: 10,
++            children: [
++              FilledButton.icon(
++                onPressed: () => _add(context, ref),
++                icon: const Icon(Icons.add),
++                label: const Text('添加规则'),
++              ),
++              OutlinedButton.icon(
++                onPressed: () => _import(context, ref),
++                icon: const Icon(Icons.folder_open),
++                label: const Text('导入规则文件'),
++              ),
++            ],
++          ),
++          const Padding(
++            padding: EdgeInsets.symmetric(vertical: 16),
++            child: Text('更改后请重新连接 VPN。'),
++          ),
++          for (final r in rules)
++            ListTile(
++              title: Text(
++                BuiltinRule.of(r) == BuiltinRule.bypassLan
++                    ? '局域网直连'
++                    : r.name.replaceFirst('builtin:', '内置：'),
++              ),
++              subtitle: Text(switch (r.outbound) {
++                Outbound.direct || Outbound.direct_with_fragment => '直连',
++                Outbound.block => '拦截',
++                _ => '代理',
++              }),
++              leading: BuiltinRule.of(r) == null
++                  ? IconButton(
++                      icon: const Icon(Icons.remove_circle_outline),
++                      tooltip: '删除规则',
++                      onPressed: () async {
++                        final ok = await showDialog<bool>(
++                          context: context,
++                          builder: (ctx) => AlertDialog(
++                            title: const Text('删除这条规则？'),
++                            actions: [
++                              TextButton(
++                                onPressed: () => Navigator.pop(ctx, false),
++                                child: const Text('取消'),
++                              ),
++                              FilledButton(
++                                onPressed: () => Navigator.pop(ctx, true),
++                                child: const Text('删除'),
++                              ),
++                            ],
++                          ),
++                        );
++                        if (ok == true && context.mounted)
++                          await ref
++                              .read(rulesNotifierProvider.notifier)
++                              .deleteRule(r.listOrder);
++                      },
++                    )
++                  : null,
++              trailing: Switch(
++                value: r.enabled,
++                onChanged: (v) => ref
++                    .read(rulesNotifierProvider.notifier)
++                    .updateEnabled(v, r.listOrder),
++              ),
++            ),
++        ],
++      ),
++    );
++  }
++}
++
++final _installed = FutureProvider<List<({String id, String name})>>((
++  ref,
++) async {
++  final apps = await InstalledApps.getInstalledApps(
++    excludeSystemApps: false,
++    excludeNonLaunchableApps: true,
++    detectPlatformType: false,
++  );
++  return [
++    for (final app in apps)
++      if (app.packageName != 'com.panel.mobile')
++        (id: app.packageName, name: app.name),
++  ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
++});
++
++class _Bypass extends ConsumerStatefulWidget {
++  const _Bypass();
++  @override
++  ConsumerState<_Bypass> createState() => _BypassState();
++}
++
++class _BypassState extends ConsumerState<_Bypass> {
++  late final Set<String> _checked = ref.read(Preferences.excludeApps).toSet();
++  String _search = '';
++  AppRegion? _region;
++  bool _saving = false;
++
++  @override
++  Widget build(BuildContext context) {
++    final apps = ref.watch(_installed);
++    return Scaffold(
++      appBar: AppBar(
++        title: const Text('应用绕过'),
++        actions: [
++          TextButton(
++            onPressed: _saving
++                ? null
++                : () async {
++                    setState(() => _saving = true);
++                    try {
++                      await ref
++                          .read(Preferences.excludeApps.notifier)
++                          .update(_checked.toList()..sort());
++                      await ref
++                          .read(Preferences.perAppProxyMode.notifier)
++                          .update(AppProxyMode.exclude);
++                      await ref
++                          .read(Preferences.perAppProxyEnabled.notifier)
++                          .update(_checked.isNotEmpty);
++                      final first =
++                          _checked.isNotEmpty && await _unlockIsolation();
++                      if (!context.mounted) return;
++                      final messenger = ScaffoldMessenger.of(context);
++                      Navigator.pop(context);
++                      if (first)
++                        messenger.showSnackBar(
++                          const SnackBar(content: Text('达成成就：我要隔离！')),
++                        );
++                    } catch (_) {
++                      if (context.mounted) {
++                        setState(() => _saving = false);
++                        ScaffoldMessenger.of(context).showSnackBar(
++                          const SnackBar(content: Text('未能保存设置。')),
++                        );
++                      }
++                    }
++                  },
++            child: const Text('保存'),
++          ),
++        ],
++      ),
++      body: SafeArea(
++        child: Column(
++          children: [
++            const Padding(
++              padding: EdgeInsets.fromLTRB(18, 12, 18, 6),
++              child: Text('勾选的应用不走 VPN。保存后请重新连接。'),
++            ),
++            Padding(
++              padding: const EdgeInsets.all(16),
++              child: TextField(
++                onChanged: (s) =>
++                    setState(() => _search = s.trim().toLowerCase()),
++                decoration: const InputDecoration(
++                  prefixIcon: Icon(Icons.search),
++                  hintText: '搜索已安装应用',
++                ),
++              ),
++            ),
++            Padding(
++              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
++              child: Align(
++                alignment: Alignment.centerLeft,
++                child: Wrap(
++                  spacing: 8,
++                  children: [
++                    for (final entry in const <(String, AppRegion?)>[
++                      ('全部', null),
++                      ('大陆应用', AppRegion.mainland),
++                      ('国际应用', AppRegion.international),
++                      ('未识别', AppRegion.unknown),
++                    ])
++                      ChoiceChip(
++                        label: Text(entry.$1),
++                        selected: _region == entry.$2,
++                        onSelected: (_) => setState(() => _region = entry.$2),
++                      ),
++                  ],
++                ),
++              ),
++            ),
++            Expanded(
++              child: apps.when(
++                loading: () => const Center(child: CircularProgressIndicator()),
++                error: (_, _) => const Center(child: Text('无法读取应用列表。')),
++                data: (all) {
++                  final show = all.where((x) {
++                    final matchesSearch =
++                        x.name.toLowerCase().contains(_search) ||
++                        x.id.toLowerCase().contains(_search);
++                    return matchesSearch &&
++                        (_region == null ||
++                            regionForApp(x.id, x.name) == _region);
++                  }).toList();
++                  if (show.isEmpty) {
++                    return const Center(child: Text('没有符合条件的应用'));
++                  }
++                  return ListView.builder(
++                    itemCount: show.length,
++                    itemBuilder: (_, i) {
++                      final a = show[i];
++                      return CheckboxListTile(
++                        title: Text(a.name),
++                        subtitle: Text(a.id),
++                        value: _checked.contains(a.id),
++                        onChanged: _saving
++                            ? null
++                            : (v) => setState(() {
++                                if (v == true) {
++                                  _checked.add(a.id);
++                                } else {
++                                  _checked.remove(a.id);
++                                }
++                              }),
++                      );
++                    },
++                  );
++                },
++              ),
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++}
+diff -ruN upstream-clean/hiddify-app-5.9.15/lib/epmc/release_check.dart hiddify-app-5.9.15/lib/epmc/release_check.dart
+--- /dev/null
++++ hiddify-app-5.9.15/lib/epmc/release_check.dart
+@@ -0,0 +1,117 @@
++import 'dart:convert';
++import 'dart:io';
++
++const epmcReleaseRepo = 'stoony-c/The-EPMC';
++
++class EpmcRelease {
++  const EpmcRelease(
++    this.version,
++    this.download,
++    this.notes, {
++    this.size,
++    this.sha256,
++  });
++  final String version;
++  final Uri download;
++  final String notes;
++  final int? size;
++  final String? sha256;
++}
++
++List<int>? _parts(String value) {
++  final match = RegExp(
++    r'^v?(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$',
++  ).firstMatch(value);
++  if (match == null) return null;
++  return [for (var i = 1; i <= 3; i++) int.parse(match.group(i)!)];
++}
++
++EpmcRelease? parseEpmcRelease(Object? payload, String installed) {
++  if (payload is! Map ||
++      payload['draft'] != false ||
++      payload['prerelease'] != false)
++    return null;
++  final tag = payload['tag_name'];
++  final old = _parts(installed);
++  final next = tag is String && tag.startsWith('epmc-v')
++      ? _parts(tag.substring(6))
++      : null;
++  if (tag is! String ||
++      !tag.startsWith('epmc-v') ||
++      old == null ||
++      next == null)
++    return null;
++  var ordering = 0;
++  for (var i = 0; i < 3 && ordering == 0; i++) {
++    ordering = next[i].compareTo(old[i]);
++  }
++  if (ordering <= 0) return null;
++  final version = next.join('.');
++  final name = 'The-EPMC-$version-Lite-arm64.apk';
++  final expected = Uri.https(
++    'github.com',
++    '/$epmcReleaseRepo/releases/download/$tag/$name',
++  );
++  final assets = payload['assets'];
++  if (assets is! List) return null;
++  for (final asset in assets) {
++    if (asset is Map &&
++        asset['name'] == name &&
++        asset['state'] == 'uploaded' &&
++        asset['browser_download_url'] == expected.toString()) {
++      final body = payload['body'];
++      final clean = body is String ? body.trim() : '';
++      final notes = String.fromCharCodes(clean.runes.take(6000));
++      final size = asset['size'];
++      final digest = asset['digest'];
++      return EpmcRelease(
++        version,
++        expected,
++        notes,
++        size: size is int && size > 0 ? size : null,
++        sha256:
++            digest is String &&
++                RegExp(r'^sha256:[0-9a-fA-F]{64}$').hasMatch(digest)
++            ? digest.substring(7).toLowerCase()
++            : null,
++      );
++    }
++  }
++  return null;
++}
++
++Future<EpmcRelease?> checkEpmcRelease(String installed) async {
++  const timeout = Duration(seconds: 5);
++  final client = HttpClient()..connectionTimeout = timeout;
++  Future<EpmcRelease?> fetch() async {
++    final request = await client.getUrl(
++      Uri.https('api.github.com', '/repos/$epmcReleaseRepo/releases/latest'),
++    );
++    request.followRedirects = false;
++    request.headers.set(
++      HttpHeaders.acceptHeader,
++      'application/vnd.github+json',
++    );
++    request.headers.set(HttpHeaders.userAgentHeader, 'The-EPMC-Android');
++    final response = await request.close();
++    if (response.statusCode == HttpStatus.notFound) return null;
++    if (response.statusCode != HttpStatus.ok) {
++      throw const HttpException('GitHub release check unavailable');
++    }
++    const limit = 256 * 1024;
++    final data = <int>[];
++    await for (final chunk in response) {
++      if (data.length + chunk.length > limit) {
++        throw const FormatException('Oversize release response');
++      }
++      data.addAll(chunk);
++    }
++    return parseEpmcRelease(jsonDecode(utf8.decode(data)), installed);
++  }
++
++  try {
++    return await fetch().timeout(timeout);
++  } finally {
++    client.close(force: true);
++  }
++}
+diff -ruN upstream-clean/hiddify-app-5.9.15/lib/epmc/update_download.dart hiddify-app-5.9.15/lib/epmc/update_download.dart
+--- /dev/null
++++ hiddify-app-5.9.15/lib/epmc/update_download.dart
+@@ -0,0 +1,109 @@
++import 'dart:async';
++import 'dart:io';
++
++import 'package:crypto/crypto.dart';
++
++import 'release_check.dart';
++
++const _maxApkSize = 150 * 1024 * 1024;
++const _ioTimeout = Duration(seconds: 30);
++
++bool allowedEpmcAssetUri(Uri uri) =>
++    uri.scheme == 'https' &&
++    uri.userInfo.isEmpty &&
++    uri.port == 443 &&
++    const {
++      'github.com',
++      'release-assets.githubusercontent.com',
++      'objects.githubusercontent.com',
++    }.contains(uri.host);
++
++Future<File> downloadEpmcUpdate(
++  EpmcRelease release,
++  Directory directory,
++  void Function(int percent) onProgress,
++) async {
++  final size = release.size;
++  final digest = release.sha256;
++  if (size == null ||
++      size <= 0 ||
++      size > _maxApkSize ||
++      digest == null ||
++      !RegExp(r'^[0-9a-f]{64}$').hasMatch(digest) ||
++      !RegExp(r'^[0-9]+\.[0-9]+\.[0-9]+$').hasMatch(release.version)) {
++    throw const FormatException('Missing or invalid APK integrity metadata');
++  }
++  final version = release.version;
++  final name = 'The-EPMC-$version-Lite-arm64.apk';
++  final expected = Uri.https(
++    'github.com',
++    '/$epmcReleaseRepo/releases/download/epmc-v$version/$name',
++  );
++  if (release.download != expected)
++    throw const FormatException('Unexpected APK address');
++  await directory.create(recursive: true);
++  final file = File('${directory.path}/$name');
++  if (await file.exists()) {
++    if (await file.length() == size &&
++        (await sha256.bind(file.openRead()).first).toString() == digest) {
++      onProgress(100);
++      return file;
++    }
++    await file.delete();
++  }
++  final partial = File('${file.path}.part');
++  final client = HttpClient()..connectionTimeout = _ioTimeout;
++  RandomAccessFile? sink;
++  try {
++    var uri = expected;
++    HttpClientResponse? body;
++    for (var hop = 0; hop <= 5; hop++) {
++      if (!allowedEpmcAssetUri(uri))
++        throw const FormatException('Untrusted download redirect');
++      final request = await client.getUrl(uri).timeout(_ioTimeout);
++      request.followRedirects = false;
++      request.headers.set(HttpHeaders.userAgentHeader, 'The-EPMC-Android');
++      final response = await request.close().timeout(_ioTimeout);
++      if (response.statusCode == HttpStatus.ok) {
++        body = response;
++        break;
++      }
++      final next = response.headers.value(HttpHeaders.locationHeader);
++      if (next == null ||
++          !{301, 302, 303, 307, 308}.contains(response.statusCode)) {
++        throw const HttpException('Could not download APK');
++      }
++      await response.timeout(_ioTimeout).drain<void>();
++      uri = uri.resolve(next);
++    }
++    if (body == null ||
++        (body.contentLength >= 0 && body.contentLength != size)) {
++      throw const FormatException('APK download length does not match');
++    }
++    sink = await partial.open(mode: FileMode.write);
++    var count = 0;
++    var previous = -1;
++    await for (final bytes in body.timeout(_ioTimeout)) {
++      count += bytes.length;
++      if (count > size)
++        throw const FormatException('APK download was larger than expected');
++      await sink.writeFrom(bytes);
++      final percent = count * 100 ~/ size;
++      if (percent != previous) onProgress(previous = percent);
++    }
++    await sink.close();
++    sink = null;
++    if (count != size ||
++        (await sha256.bind(partial.openRead()).first).toString() != digest) {
++      throw const FormatException('APK verification failed');
++    }
++    return await partial.rename(file.path);
++  } finally {
++    client.close(force: true);
++    try {
++      await sink?.close();
++    } finally {
++      if (await partial.exists()) await partial.delete();
++    }
++  }
++}
+diff -ruN upstream-clean/hiddify-app-5.9.15/test/epmc_update_download_checks.dart hiddify-app-5.9.15/test/epmc_update_download_checks.dart
+--- /dev/null
++++ hiddify-app-5.9.15/test/epmc_update_download_checks.dart
+@@ -0,0 +1,73 @@
++import 'dart:io';
++
++import 'package:crypto/crypto.dart';
++
++import '../lib/epmc/release_check.dart';
++import '../lib/epmc/update_download.dart';
++
++void check(bool condition, String detail) {
++  if (!condition) throw StateError(detail);
++}
++
++Future<void> main() async {
++  for (final url in [
++    'https://github.com/a',
++    'https://release-assets.githubusercontent.com/a',
++    'https://objects.githubusercontent.com/a',
++  ]) {
++    check(allowedEpmcAssetUri(Uri.parse(url)), 'official redirect host');
++  }
++  for (final url in [
++    'http://github.com/a',
++    'https://github.com.example.org/a',
++    'https://foo@github.com/a',
++    'https://github.com:444/a',
++  ]) {
++    check(!allowedEpmcAssetUri(Uri.parse(url)), 'reject untrusted redirect');
++  }
++  const name = 'The-EPMC-2.1.4-Lite-arm64.apk';
++  const link =
++      'https://github.com/stoony-c/The-EPMC/releases/download/epmc-v2.1.4/$name';
++  final sha = sha256.convert([1, 2, 3]).toString();
++  final release = parseEpmcRelease({
++    'tag_name': 'epmc-v2.1.4',
++    'draft': false,
++    'prerelease': false,
++    'assets': [
++      {
++        'name': name,
++        'state': 'uploaded',
++        'browser_download_url': link,
++        'size': 3,
++        'digest': 'sha256:$sha',
++      },
++    ],
++  }, '2.1.3');
++  check(
++    release?.sha256 == sha && release?.size == 3,
++    'capture download integrity data',
++  );
++  final dir = await Directory.systemTemp.createTemp('epmc_test_');
++  try {
++    final asset = await File('${dir.path}/$name').writeAsBytes([1, 2, 3]);
++    final progress = <int>[];
++    final file = await downloadEpmcUpdate(release!, dir, progress.add);
++    check(
++      file.path == asset.path && progress.single == 100,
++      'reuse verified bytes without network',
++    );
++    try {
++      await downloadEpmcUpdate(
++        EpmcRelease('2.1.4', Uri.parse(link), ''),
++        dir,
++        (_) {},
++      );
++      throw StateError('missing integrity data accepted');
++    } on FormatException {
++      // Rejected before cache or network.
++    }
++  } finally {
++    await dir.delete(recursive: true);
++  }
++  print('The EPMC in-app updater checks passed.');
++}
