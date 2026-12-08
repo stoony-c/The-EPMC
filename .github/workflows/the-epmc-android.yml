@@ -23,7 +23,7 @@ jobs:
       - name: Apply published source changes
         run: |
           set -euo pipefail
-          printf '%s  %s\n' 2ea632dc95225fa2bac9035e27e0715e91bc719ba35b8b5ecc233a614fc9e13c fork-source/.github/workflows/The-EPMC-Android.patch | sha256sum -c -
+          printf '%s  %s\n' c581fb6f3022c0586eeafd4b9e67bc1f829912c47215740f6eb6aaf1a1eaaa42 fork-source/.github/workflows/The-EPMC-Android.patch | sha256sum -c -
           cd source
           git apply --check ../fork-source/.github/workflows/The-EPMC-Android.patch
           git apply ../fork-source/.github/workflows/The-EPMC-Android.patch

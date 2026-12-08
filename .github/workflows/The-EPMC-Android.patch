@@ -313,7 +313,7 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddif
 diff -ruN a/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java b/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java
 --- /dev/null
 +++ b/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java
-@@ -0,0 +1,268 @@
+@@ -0,0 +1,272 @@
 +package com.hiddify.hiddify;
 +
 +import android.app.Activity;
@@ -394,6 +394,7 @@ diff -ruN a/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java b/a
 +    @Override public void onCreate(Bundle state){
 +        super.onCreate(state);
 +        endpoint=PanelEndpoint.parse(settings().getString("endpoint", ""));
++        if(endpoint!=null)EpmcAchievement.unlock(this,EpmcAchievement.PANEL);
 +        FrameLayout root=new FrameLayout(this);
 +        root.setBackgroundColor(0xFFF5F8FC);
 +        root.setOnApplyWindowInsetsListener((v,in)->{
@@ -526,6 +527,9 @@ diff -ruN a/android/app/src/main/java/com/hiddify/hiddify/PanelActivity.java b/a
 +            if(next.secure&&!name.isEmpty()&&!saveLogin(name,pwd)){endpoint=old;pass.setError("设备密钥存储不可用");return;}
 +            if(!next.secure||name.isEmpty()){if(old==null||!old.home.equals(next.home)||!next.secure)clearLogin();}
 +            settings().edit().putString("endpoint",next.home).apply();
++            if(EpmcAchievement.unlock(this,EpmcAchievement.PANEL)){
++                Toast.makeText(this,"达成成就：绑定后台！",Toast.LENGTH_LONG).show();
++            }
 +            pass.setText("");pageGeneration++;web.stopLoading();dialogShown=true;
 +            if(old==null||!next.home.equals(old.home)){
 +                CookieManager.getInstance().removeAllCookies(ok->{if(!isFinishing()&&!isDestroyed()){CookieManager.getInstance().flush();open();}});
@@ -732,7 +736,7 @@ diff -ruN a/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt b/an
  
      val logList = LinkedList<String>()
      var logCallback: ((Boolean) -> Unit)? = null
-@@ -53,11 +58,110 @@
+@@ -53,11 +58,134 @@
          // versions, with transparent bars the Flutter UI draws behind. After super, which
          // tints the status bar for its own fullscreen look.
          enableEdgeToEdge()
@@ -780,6 +784,9 @@ diff -ruN a/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt b/an
 +                setBackgroundColor(android.graphics.Color.TRANSPARENT)
 +                setTypeface(typeface, android.graphics.Typeface.BOLD)
 +                minimumHeight = (44 * density).toInt()
++                minimumWidth = 0
++                minWidth = 0
++                setSingleLine(true)
 +                setPadding((12 * density).toInt(), 0, (12 * density).toInt(), 0)
 +                gravity = android.view.Gravity.CENTER
 +                setOnClickListener { menu.dismiss(); action() }
@@ -788,6 +795,7 @@ diff -ruN a/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt b/an
 +        }
 +        addAction("3X 管理后台") { startActivity(Intent(this, PanelActivity::class.java)) }
 +        addAction("检查更新") { updateChannel?.invokeMethod("checkForUpdate", null) }
++        addAction("成就项") { updateChannel?.invokeMethod("showAchievements", null) }
 +        menu.showAsDropDown(anchor, 0, 0, android.view.Gravity.END)
      }
  
@@ -833,6 +841,26 @@ diff -ruN a/android/app/src/main/kotlin/com/hiddify/hiddify/MainActivity.kt b/an
 +                        controller.show(WindowInsetsCompat.Type.systemBars())
 +                        result.success(null)
 +                    }
++                    "achievementStates" -> {
++                        val bound = PanelEndpoint.parse(
++                            getSharedPreferences("vps_panel_endpoint", android.content.Context.MODE_PRIVATE)
++                                .getString("endpoint", "") ?: ""
++                        ) != null
++                        if (bound) EpmcAchievement.unlock(this, EpmcAchievement.PANEL)
++                        result.success(mapOf(
++                            "egg" to (readFlag() in setOf("pending", "shown")),
++                            "firstVpn" to EpmcAchievement.has(this, EpmcAchievement.FIRST_VPN),
++                            "panel" to EpmcAchievement.has(this, EpmcAchievement.PANEL),
++                            "speed" to EpmcAchievement.has(this, EpmcAchievement.SPEED),
++                            "isolation" to EpmcAchievement.has(this, EpmcAchievement.ISOLATION)
++                        ))
++                    }
++                    "unlockFirstVpn" ->
++                        result.success(EpmcAchievement.unlock(this, EpmcAchievement.FIRST_VPN))
++                    "unlockSpeedTest" ->
++                        result.success(EpmcAchievement.unlock(this, EpmcAchievement.SPEED))
++                    "unlockIsolation" ->
++                        result.success(EpmcAchievement.unlock(this, EpmcAchievement.ISOLATION))
 +                    "consumeAchievement" -> {
 +                        result.success(readFlag() == "pending" && remember("shown"))
 +                    }
@@ -1167,7 +1195,7 @@ diff -ruN a/lib/epmc/brick_wall.dart b/lib/epmc/brick_wall.dart
 diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 --- /dev/null
 +++ b/lib/epmc/epmc_lite.dart
-@@ -0,0 +1,1830 @@
+@@ -0,0 +1,1963 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:io';
@@ -1273,6 +1301,7 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +  ui.Image? _eggImage;
 +  Rect? _eggGear;
 +  Size _eggSize = Size.zero;
++  Future<void>? _existingAchievements;
 +  static const _eggChannel = MethodChannel('the_epmc/egg');
 +  static const _updateChannel = MethodChannel('the_epmc/update');
 +
@@ -1312,11 +1341,14 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +      _updateChannel.setMethodCallHandler((call) async {
 +        if (call.method == 'checkForUpdate') {
 +          await _checkVersion(manual: true);
++        } else if (call.method == 'showAchievements') {
++          await _showAchievements();
 +        }
 +      });
 +      WidgetsBinding.instance.addPostFrameCallback((_) {
 +        if (mounted) {
 +          unawaited(_checkVersion());
++          _existingAchievements = _recognizeExistingVpn();
 +          unawaited(_showEggAchievement());
 +        }
 +      });
@@ -1483,6 +1515,99 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +    await _showEggAchievement();
 +  }
 +
++  Future<void> _recognizeExistingVpn() async {
++    try {
++      final repo = await _repo;
++      final exists = (await repo.watchHasAnyProfile().first).getOrElse(
++        (_) => false,
++      );
++      if (exists && mounted) {
++        await _eggChannel.invokeMethod<bool>('unlockFirstVpn');
++      }
++    } catch (_) {}
++  }
++
++  Future<void> _showAchievements() async {
++    if (_eggActive || !mounted) return;
++    final Map<String, bool> states;
++    try {
++      await _existingAchievements;
++      states =
++          await _eggChannel.invokeMapMethod<String, bool>(
++            'achievementStates',
++          ) ??
++          {};
++    } catch (_) {
++      if (mounted) _toast('暂时无法读取成就。');
++      return;
++    }
++    if (!mounted || _eggActive) return;
++    final achievements = [
++      ('firstVpn', '添加第一条VPN'),
++      ('panel', '绑定后台！'),
++      ('speed', '哇塞，网速快到飞起'),
++      ('isolation', '我要隔离！'),
++      ('egg', '找到彩蛋！'),
++    ].where((entry) => states[entry.$1] == true).toList();
++    await showDialog<void>(
++      context: context,
++      builder: (ctx) => AlertDialog(
++        backgroundColor: Colors.black,
++        title: const Text(
++          '成就项',
++          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
++        ),
++        content: achievements.isEmpty
++            ? const Text('还没有已解锁的成就。', style: TextStyle(color: Colors.white70))
++            : SingleChildScrollView(
++                child: Column(
++                  mainAxisSize: MainAxisSize.min,
++                  children: [
++                    for (final (_, label) in achievements)
++                      ListTile(
++                        contentPadding: EdgeInsets.zero,
++                        leading: const Icon(
++                          Icons.emoji_events_outlined,
++                          color: Colors.white,
++                        ),
++                        title: Text(
++                          label,
++                          style: const TextStyle(
++                            color: Colors.white,
++                            fontWeight: FontWeight.bold,
++                          ),
++                        ),
++                        subtitle: const Text(
++                          '已解锁',
++                          style: TextStyle(color: Colors.white70),
++                        ),
++                      ),
++                  ],
++                ),
++              ),
++        actions: [
++          TextButton(
++            onPressed: () => Navigator.of(ctx).pop(),
++            child: const Text(
++              '关闭',
++              style: TextStyle(
++                color: Colors.white,
++                fontWeight: FontWeight.bold,
++              ),
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++
++  Future<void> _unlockSpeedAchievement() async {
++    try {
++      final first = await _eggChannel.invokeMethod<bool>('unlockSpeedTest');
++      if (first == true && mounted) _toast('达成成就：哇塞，网速快到飞起');
++    } catch (_) {}
++  }
++
 +  Future<void> _showEggAchievement() async {
 +    try {
 +      final first = await _eggChannel.invokeMethod<bool>('consumeAchievement');
@@ -1541,6 +1666,7 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +    final text = raw.trim();
 +    if (text.isEmpty || text.length > _maxProfileBytes)
 +      throw const FormatException('profile size');
++    await _existingAchievements;
 +    final profiles = await _repo;
 +    final link = LinkParser.parse(text);
 +    if (link != null) {
@@ -1574,7 +1700,13 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +              .getOrElse((f) => throw f);
 +      (await profiles.setAsActive(id).run()).getOrElse((f) => throw f);
 +    }
-+    _toast('配置已导入并选中。');
++    var first = false;
++    if (Platform.isAndroid) {
++      try {
++        first = await _eggChannel.invokeMethod<bool>('unlockFirstVpn') == true;
++      } catch (_) {}
++    }
++    _toast(first ? '达成成就：添加第一条VPN' : '配置已导入并选中。');
 +  }
 +
 +  Future<void> _chooseImport() async {
@@ -1762,6 +1894,8 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +          _siteResults[site.$1] = result;
 +          _siteTesting.remove(site.$1);
 +        });
++        if (result.status == SiteProbeState.responded)
++          await _unlockSpeedAchievement();
 +      }),
 +    );
 +  }
@@ -2169,7 +2303,10 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +          }
 +          final port = ref.read(ConfigOptions.mixedPort);
 +          final result = await measureSpeedEndpoint(endpoint, port);
-+          if (mounted) setState(() => _manualSpeedResult = result);
++          if (mounted) {
++            setState(() => _manualSpeedResult = result);
++            await _unlockSpeedAchievement();
++          }
 +          return;
 +        }
 +        final repo = ref.read(proxyRepositoryProvider);
@@ -2602,6 +2739,17 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +  );
 +}
 +
++Future<bool> _unlockIsolation() async {
++  try {
++    return await const MethodChannel(
++          'the_epmc/egg',
++        ).invokeMethod<bool>('unlockIsolation') ==
++        true;
++  } catch (_) {
++    return false;
++  }
++}
++
 +class _Rules extends ConsumerWidget {
 +  const _Rules();
 +  static const _types = ['DOMAIN', 'DOMAIN-SUFFIX', 'IP-CIDR', 'PACKAGE-NAME'];
@@ -2698,7 +2846,8 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +      final list = _decode(await File(f.path!).readAsString());
 +      if (!c.mounted) return;
 +      await ref.read(rulesNotifierProvider.notifier).addImportedRules(list);
-+      _message(c, '已添加 ${list.length} 条规则，重连后生效。');
++      final first = await _unlockIsolation();
++      _message(c, first ? '达成成就：我要隔离！' : '已添加 ${list.length} 条规则，重连后生效。');
 +    } catch (_) {
 +      _message(c, '规则无法导入。请选择规则 JSON，或 TYPE,值,DIRECT 格式的文本文件。');
 +    }
@@ -2764,8 +2913,13 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +      Future<void>.delayed(const Duration(milliseconds: 350), input.dispose),
 +    );
 +    if (newRule != null && context.mounted) {
-+      await ref.read(rulesNotifierProvider.notifier).addRule(newRule);
-+      _message(context, '规则已添加，重连后生效。');
++      try {
++        await ref.read(rulesNotifierProvider.notifier).addRule(newRule);
++        final first = await _unlockIsolation();
++        _message(context, first ? '达成成就：我要隔离！' : '规则已添加，重连后生效。');
++      } catch (_) {
++        _message(context, '未能保存规则，请重试。');
++      }
 +    }
 +  }
 +
@@ -2898,8 +3052,15 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +                      await ref
 +                          .read(Preferences.perAppProxyEnabled.notifier)
 +                          .update(_checked.isNotEmpty);
++                      final first =
++                          _checked.isNotEmpty && await _unlockIsolation();
 +                      if (!context.mounted) return;
++                      final messenger = ScaffoldMessenger.of(context);
 +                      Navigator.pop(context);
++                      if (first)
++                        messenger.showSnackBar(
++                          const SnackBar(content: Text('达成成就：我要隔离！')),
++                        );
 +                    } catch (_) {
 +                      if (context.mounted) {
 +                        setState(() => _saving = false);
@@ -4209,4 +4370,34 @@ diff -ruN a/test/epmc_site_latency_checks.dart b/test/epmc_site_latency_checks.d
 +    throw StateError('Must not try a direct request without a proxy');
 +  }
 +  print('The EPMC site latency checks passed.');
++}
+diff -ruN a/android/app/src/main/java/com/hiddify/hiddify/EpmcAchievement.java b/android/app/src/main/java/com/hiddify/hiddify/EpmcAchievement.java
+--- /dev/null
++++ b/android/app/src/main/java/com/hiddify/hiddify/EpmcAchievement.java
+@@ -0,0 +1,26 @@
++package com.hiddify.hiddify;
++
++import android.content.Context;
++import java.io.File;
++import java.io.IOException;
++
++/** Small, per-install markers. Android backup does not copy noBackupFilesDir. */
++final class EpmcAchievement {
++    static final String FIRST_VPN = "epmc_achievement_first_vpn";
++    static final String PANEL = "epmc_achievement_panel";
++    static final String SPEED = "epmc_achievement_manual_speed";
++    static final String ISOLATION = "epmc_achievement_isolation";
++    private EpmcAchievement() {}
++
++    static boolean has(Context context, String code) {
++        return new File(context.getNoBackupFilesDir(), code).isFile();
++    }
++
++    static boolean unlock(Context context, String code) {
++        try {
++            return new File(context.getNoBackupFilesDir(), code).createNewFile();
++        } catch (IOException | SecurityException ignored) {
++            return false;
++        }
++    }
 +}
