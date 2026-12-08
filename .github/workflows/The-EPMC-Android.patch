@@ -1162,7 +1162,7 @@ diff -ruN a/lib/epmc/brick_wall.dart b/lib/epmc/brick_wall.dart
 diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 --- /dev/null
 +++ b/lib/epmc/epmc_lite.dart
-@@ -0,0 +1,1418 @@
+@@ -0,0 +1,1523 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:io';
@@ -1180,6 +1180,7 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +import 'package:hiddify/epmc/release_check.dart';
 +import 'package:hiddify/epmc/screen_shatter.dart';
 +import 'package:hiddify/epmc/speed_endpoint.dart';
++import 'package:hiddify/epmc/site_latency.dart';
 +import 'package:hiddify/features/app_based_routing/model/per_app_proxy_mode.dart';
 +import 'package:hiddify/features/connection/model/connection_status.dart';
 +import 'package:hiddify/features/connection/notifier/connection_notifier.dart';
@@ -1252,6 +1253,8 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +  late final AppLifecycleListener _lifecycle;
 +  bool? _breaking;
 +  bool _busy = false;
++  bool _siteTesting = false;
++  Map<String, SiteProbe> _siteResults = {};
 +  static const _speedUrlKey = 'epmc.manual_speed_test_url';
 +  ({int delayMs, double? mbps})? _manualSpeedResult;
 +  bool _checkingRelease = false;
@@ -1718,8 +1721,107 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +    _toast(result.isEmpty ? '已恢复默认测速网址。' : '测速网址已保存。');
 +  }
 +
++  Future<void> _checkSiteLatency(int port) async {
++    if (_siteTesting) return;
++    setState(() {
++      _siteTesting = true;
++      _siteResults = {};
++    });
++    try {
++      await Future.wait(
++        epmcLatencySites.map((site) async {
++          final result = await probeSite(Uri.parse(site.$2), port);
++          if (mounted) {
++            setState(() => _siteResults[site.$1] = result);
++          }
++        }),
++      );
++    } finally {
++      if (mounted) setState(() => _siteTesting = false);
++    }
++  }
++
++  String _siteLabel(SiteProbe? result) => switch (result?.status) {
++    SiteProbeState.responded => '${result!.milliseconds} ms',
++    SiteProbeState.limited =>
++      '${result!.milliseconds} ms · HTTP ${result.httpCode}',
++    SiteProbeState.timedOut => '超时',
++    SiteProbeState.unreachable => '不可达',
++    null => _siteTesting ? '检测中…' : '未检测',
++  };
++
++  Widget _siteLatencySection({required bool connected}) => Padding(
++    padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
++    child: Column(
++      crossAxisAlignment: CrossAxisAlignment.start,
++      children: [
++        const Divider(height: 14),
++        Text('站点延迟', style: Theme.of(context).textTheme.titleSmall),
++        const SizedBox(height: 4),
++        Text(
++          !connected && _siteResults.isNotEmpty
++              ? '显示上次结果，连接后可重新测速。'
++              : '点测速检测当前线路到各站点的响应时间。',
++          style: Theme.of(context).textTheme.bodySmall,
++        ),
++        const SizedBox(height: 8),
++        LayoutBuilder(
++          builder: (context, constraints) {
++            final columns = constraints.maxWidth >= 410
++                ? 3
++                : constraints.maxWidth >= 255
++                ? 2
++                : 1;
++            final width = (constraints.maxWidth - (columns - 1) * 8) / columns;
++            return Wrap(
++              spacing: 8,
++              runSpacing: 8,
++              children: [
++                for (final site in epmcLatencySites)
++                  Container(
++                    width: width,
++                    padding: const EdgeInsets.symmetric(
++                      horizontal: 10,
++                      vertical: 7,
++                    ),
++                    decoration: BoxDecoration(
++                      color: _background,
++                      borderRadius: BorderRadius.circular(10),
++                    ),
++                    child: Column(
++                      crossAxisAlignment: CrossAxisAlignment.start,
++                      children: [
++                        Text(
++                          site.$1,
++                          style: Theme.of(context).textTheme.labelLarge,
++                        ),
++                        const SizedBox(height: 2),
++                        Text(
++                          _siteLabel(_siteResults[site.$1]),
++                          style: Theme.of(context).textTheme.bodySmall,
++                        ),
++                      ],
++                    ),
++                  ),
++              ],
++            );
++          },
++        ),
++      ],
++    ),
++  );
++
 +  void _test(OutboundInfo? proxy) {
++    final connected =
++        ref.read(connectionNotifierProvider).valueOrNull?.isConnected == true;
++    if (connected && ref.read(ConfigOptions.enableMixedPort)) {
++      unawaited(_checkSiteLatency(ref.read(ConfigOptions.mixedPort)));
++    }
 +    if (proxy == null || proxy.isGroup) {
++      if (connected && _siteTesting) {
++        _toast('正在检测站点；如需节点测速，请先选择具体节点。');
++        return;
++      }
 +      _toast('先连接 VPN 并选择具体节点，再测速。');
 +      return;
 +    }
@@ -2050,6 +2152,9 @@ diff -ruN a/lib/epmc/epmc_lite.dart b/lib/epmc/epmc_lite.dart
 +                                    : null,
 +                                onTap: _busy ? null : () => _test(node),
 +                                onLongPress: _busy ? null : _editSpeedEndpoint,
++                              ),
++                              _siteLatencySection(
++                                connected: conn?.isConnected == true,
 +                              ),
 +                            ],
 +                          ),
@@ -3592,4 +3697,94 @@ diff -ruN a/test/epmc_speed_endpoint_checks.dart b/test/epmc_speed_endpoint_chec
 +      throw StateError('Accepted invalid URL: $value');
 +  }
 +  print('The EPMC custom speed address checks passed.');
++}
+diff -ruN a/lib/epmc/site_latency.dart b/lib/epmc/site_latency.dart
+--- /dev/null
++++ b/lib/epmc/site_latency.dart
+@@ -0,0 +1,62 @@
++import 'dart:async';
++import 'dart:io';
++
++const epmcLatencySites = <(String, String)>[
++  ('Google', 'https://www.google.com/'),
++  ('YouTube', 'https://www.youtube.com/'),
++  ('X', 'https://x.com/'),
++  ('Facebook', 'https://www.facebook.com/'),
++  ('GitHub', 'https://github.com/'),
++  ('ChatGPT', 'https://chatgpt.com/'),
++];
++
++enum SiteProbeState { responded, limited, timedOut, unreachable }
++
++typedef SiteProbe = ({SiteProbeState status, int? milliseconds, int? httpCode});
++
++SiteProbeState siteStatusForHttp(int code) =>
++    code >= 400 ? SiteProbeState.limited : SiteProbeState.responded;
++
++/// One HTTPS HEAD request per site via the running local proxy. Does not
++/// follow redirects, download page bodies, or attach any user credentials.
++Future<SiteProbe> probeSite(Uri uri, int mixedPort) async {
++  if (mixedPort < 1 || mixedPort > 65535) {
++    return (
++      status: SiteProbeState.unreachable,
++      milliseconds: null,
++      httpCode: null,
++    );
++  }
++  const deadline = Duration(seconds: 6);
++  final client = HttpClient()
++    ..findProxy = ((_) => 'PROXY 127.0.0.1:$mixedPort');
++  Future<SiteProbe> request() async {
++    final watch = Stopwatch()..start();
++    final req = await client.headUrl(uri);
++    req.followRedirects = false;
++    final response = await req.close();
++    return (
++      status: siteStatusForHttp(response.statusCode),
++      milliseconds: watch.elapsedMilliseconds,
++      httpCode: response.statusCode,
++    );
++  }
++
++  try {
++    return await request().timeout(deadline);
++  } on TimeoutException {
++    return (
++      status: SiteProbeState.timedOut,
++      milliseconds: null,
++      httpCode: null,
++    );
++  } catch (_) {
++    return (
++      status: SiteProbeState.unreachable,
++      milliseconds: null,
++      httpCode: null,
++    );
++  } finally {
++    client.close(force: true);
++  }
++}
+diff -ruN a/test/epmc_site_latency_checks.dart b/test/epmc_site_latency_checks.dart
+--- /dev/null
++++ b/test/epmc_site_latency_checks.dart
+@@ -0,0 +1,20 @@
++import '../lib/epmc/site_latency.dart';
++
++Future<void> main() async {
++  final names = epmcLatencySites.map((s) => s.$1).join(',');
++  if (names != 'Google,YouTube,X,Facebook,GitHub,ChatGPT') {
++    throw StateError('Wrong site list');
++  }
++  if (epmcLatencySites.any((s) => Uri.parse(s.$2).scheme != 'https') ||
++      siteStatusForHttp(204) != SiteProbeState.responded ||
++      siteStatusForHttp(302) != SiteProbeState.responded ||
++      siteStatusForHttp(403) != SiteProbeState.limited) {
++    throw StateError('Wrong status or endpoint');
++  }
++  final invalid = await probeSite(Uri.parse(epmcLatencySites.first.$2), 0);
++  if (invalid.status != SiteProbeState.unreachable ||
++      invalid.milliseconds != null) {
++    throw StateError('Must not try a direct request without a proxy');
++  }
++  print('The EPMC site latency checks passed.');
 +}

@@ -23,7 +23,7 @@ jobs:
       - name: Apply published source changes
         run: |
           set -euo pipefail
-          printf '%s  %s\n' aba1f16763c8a6314c9b2b98f609479a5b0b02c07fe3eb5bd60bb4223f2f5ce6 fork-source/.github/workflows/The-EPMC-Android.patch | sha256sum -c -
+          printf '%s  %s\n' 4de1e07f0c3bccec16167f52d592c426938c8739ebf90beef4db05aad5952c1a fork-source/.github/workflows/The-EPMC-Android.patch | sha256sum -c -
           cd source
           git apply --check ../fork-source/.github/workflows/The-EPMC-Android.patch
           git apply ../fork-source/.github/workflows/The-EPMC-Android.patch
@@ -52,6 +52,9 @@ jobs:
       - name: Test custom speed addresses
         working-directory: source
         run: dart --disable-dart-dev test/epmc_speed_endpoint_checks.dart
+      - name: Test site latency states
+        working-directory: source
+        run: dart --disable-dart-dev test/epmc_site_latency_checks.dart
       - name: Test brick wall and full-screen shatter animations
         working-directory: source
         run: flutter test test/epmc_brick_wall_test.dart test/epmc_screen_shatter_test.dart
