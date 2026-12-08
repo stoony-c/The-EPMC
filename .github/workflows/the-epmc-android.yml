@@ -23,7 +23,7 @@ jobs:
       - name: Apply published source changes
         run: |
           set -euo pipefail
-          printf '%s  %s\n' c37a2871a73ff7c08bf973d58b24bad1570bc4f1a0978380705e6092d4ce6b11 fork-source/.github/workflows/The-EPMC-Android.patch | sha256sum -c -
+          printf '%s  %s\n' f0331579674a40c654d5c3512be06ef8e5ec332d3903a52d50357ff22f6e662b fork-source/.github/workflows/The-EPMC-Android.patch | sha256sum -c -
           cd source
           git apply --check ../fork-source/.github/workflows/The-EPMC-Android.patch
           git apply ../fork-source/.github/workflows/The-EPMC-Android.patch
@@ -50,7 +50,15 @@ jobs:
             --build-number "$((1000 + GITHUB_RUN_NUMBER))" \
             --dart-define="VPS_RELEASE_REPOSITORY=$GITHUB_REPOSITORY"
           mkdir -p ../out
-          cp build/app/outputs/flutter-apk/app-release.apk ../out/The-EPMC-Android-Candidate.apk
+          for apk in build/app/outputs/flutter-apk/app-release.apk \
+                     build/app/outputs/flutter-apk/app-universal-release.apk \
+                     build/app/outputs/apk/release/app-universal-release.apk; do
+            if [ -s "$apk" ]; then
+              cp "$apk" ../out/The-EPMC-Android-Candidate.apk
+              break
+            fi
+          done
+          test -s ../out/The-EPMC-Android-Candidate.apk
       - uses: actions/upload-artifact@v7
         with:
           name: The-EPMC-Android-Candidate

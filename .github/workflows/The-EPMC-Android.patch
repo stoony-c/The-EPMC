@@ -644,7 +644,7 @@ diff -ruN upstream-clean/hiddify-app-5.9.15/android/app/src/main/java/com/hiddif
 +import android.os.Bundle;
 +import android.view.View;
 +import android.widget.*;
-+import static com.panel.mobile.EpmcViews.*;
++import static com.hiddify.hiddify.EpmcViews.*;
 +
 +public final class WelcomeActivity extends Activity {
 +    @Override protected void onCreate(Bundle state){
